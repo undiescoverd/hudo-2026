@@ -1,52 +1,198 @@
 /**
- * AppHeader Billing link (S5-ADMIN-001): visible only with billing access, while billing is on.
+ * AppHeader — links per role, Billing rule, active states.
+ *
  * Run: pnpm exec tsx --test components/layout/AppHeader.test.tsx
  */
 import assert from 'node:assert/strict'
-import { afterEach, before, describe, it } from 'node:test'
+import { afterEach, describe, it } from 'node:test'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { AppHeader as AppHeaderType } from './AppHeader'
 
-// Sibling components rely on the classic JSX runtime; expose React for the tsx transform.
-;(globalThis as { React?: unknown }).React = React
-let AppHeader: typeof AppHeaderType
-before(async () => {
-  ;({ AppHeader } = await import('./AppHeader'))
-})
+// tsx compiles JSX with the classic runtime; the components rely on Next's automatic one.
+;(globalThis as unknown as { React: unknown }).React = React
 
-const original = process.env.NEXT_PUBLIC_BILLING_ENABLED
-afterEach(() => {
-  if (original === undefined) delete process.env.NEXT_PUBLIC_BILLING_ENABLED
-  else process.env.NEXT_PUBLIC_BILLING_ENABLED = original
-})
+type Link = { href: string; text: string; current: boolean }
 
-const render = (role: string, hasBillingAccess: boolean) =>
-  renderToStaticMarkup(
-    React.createElement(AppHeader, { displayName: 'Test User', role, hasBillingAccess })
+async function renderHeader(
+  role: string,
+  pathname: string,
+  billing: boolean,
+  hasBillingAccess = role === 'owner'
+) {
+  process.env.NEXT_PUBLIC_BILLING_ENABLED = billing ? 'true' : 'false'
+  const { PathnameContext } =
+    await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
+  const { AppHeader } = await import('./AppHeader')
+  return renderToStaticMarkup(
+    React.createElement(
+      PathnameContext.Provider,
+      { value: pathname },
+      React.createElement(AppHeader, { displayName: 'Jo Bloggs', role, hasBillingAccess })
+    )
   )
+}
 
-describe('AppHeader Billing link', () => {
-  it('shows Billing for a user with billing access (owner or granted admin agent)', () => {
-    process.env.NEXT_PUBLIC_BILLING_ENABLED = 'true'
-    assert.match(render('owner', true), /href="\/settings\/billing"/)
-    assert.match(render('admin_agent', true), /href="\/settings\/billing"/)
+function links(html: string): Link[] {
+  return [...html.matchAll(/<a ([^>]*)>(.*?)<\/a>/g)].map((m) => ({
+    href: /href="([^"]*)"/.exec(m[1])?.[1] ?? '',
+    text: m[2].replace(/<[^>]+>/g, ''),
+    current: /aria-current="page"/.test(m[1]),
+  }))
+}
+
+const texts = (ls: Link[]) => ls.map((l) => l.text)
+
+afterEach(() => {
+  delete process.env.NEXT_PUBLIC_BILLING_ENABLED
+})
+
+describe('AppHeader — agent roles', () => {
+  for (const role of ['owner', 'admin_agent', 'agent']) {
+    it(`${role}: Dashboard, Videos, Settings; no Upload or Team`, async () => {
+      const ls = links(await renderHeader(role, '/dashboard', false))
+      const t = texts(ls)
+      assert.ok(t.includes('Dashboard'))
+      assert.ok(t.includes('Videos'))
+      assert.ok(t.includes('Settings'))
+      assert.ok(!t.includes('Upload'))
+      assert.ok(!t.includes('Team'))
+      assert.ok(!ls.some((l) => l.href === '/upload' || l.href === '/settings/team'))
+    })
+
+    it(`${role}: shows name, Sign out POST form, bell and a labelled menu button`, async () => {
+      const html = await renderHeader(role, '/dashboard', false)
+      assert.match(html, /Jo Bloggs/)
+      assert.match(html, /<form action="\/api\/auth\/signout" method="POST"/)
+      assert.match(html, /Notifications/)
+      assert.match(
+        html,
+        /<button[^>]*aria-label="Open menu"[^>]*aria-expanded="false"[^>]*aria-controls="mobile-menu"/
+      )
+    })
+  }
+
+  it('logo links to /dashboard', async () => {
+    const ls = links(await renderHeader('agent', '/videos', false))
+    const logo = ls.find((l) => l.text === 'Hudo')
+    assert.equal(logo?.href, '/dashboard')
   })
 
-  it('hides Billing for an ungranted admin agent, agent and talent', () => {
-    process.env.NEXT_PUBLIC_BILLING_ENABLED = 'true'
-    for (const role of ['admin_agent', 'agent', 'talent']) {
-      assert.doesNotMatch(render(role, false), /\/settings\/billing/, role)
-    }
+  it('Settings links to /settings', async () => {
+    const ls = links(await renderHeader('agent', '/videos', false))
+    assert.equal(ls.find((l) => l.text === 'Settings')?.href, '/settings')
   })
 
-  it('hides Billing for everyone while the billing flag is off', () => {
-    process.env.NEXT_PUBLIC_BILLING_ENABLED = 'false'
-    assert.doesNotMatch(render('owner', true), /\/settings\/billing/)
+  it('marks Videos as the current page on /videos/abc', async () => {
+    const ls = links(await renderHeader('agent', '/videos/abc', false))
+    assert.equal(ls.find((l) => l.text === 'Videos')?.current, true)
+    assert.equal(ls.find((l) => l.text === 'Dashboard')?.current, false)
+  })
+})
+
+describe('AppHeader — Billing rule', () => {
+  it('owner + billing enabled: Billing shown', async () => {
+    const ls = links(await renderHeader('owner', '/dashboard', true, true))
+    assert.equal(ls.find((l) => l.text === 'Billing')?.href, '/settings/billing')
   })
 
-  it('still shows Team for admin agents regardless of the grant', () => {
-    process.env.NEXT_PUBLIC_BILLING_ENABLED = 'true'
-    assert.match(render('admin_agent', false), /href="\/settings\/team"/)
+  it('admin_agent granted billing access + billing enabled: Billing shown', async () => {
+    const ls = links(await renderHeader('admin_agent', '/dashboard', true, true))
+    assert.equal(ls.find((l) => l.text === 'Billing')?.href, '/settings/billing')
+  })
+
+  for (const [role, billing, access] of [
+    ['owner', false, true],
+    ['admin_agent', true, false],
+    ['admin_agent', false, true],
+    ['agent', true, false],
+    ['talent', true, true],
+    ['mystery', true, true],
+  ] as const) {
+    it(`${role} billing ${billing ? 'on' : 'off'} access ${access}: Billing hidden`, async () => {
+      const ls = links(await renderHeader(role, '/dashboard', billing, access))
+      assert.ok(!texts(ls).includes('Billing'))
+    })
+  }
+})
+
+describe('AppHeader — unknown role', () => {
+  it('gets the minimal talent-style header, no staff links', async () => {
+    const t = texts(links(await renderHeader('mystery', '/dashboard', true, true)))
+    assert.ok(!t.includes('Videos'))
+    assert.ok(!t.includes('Billing'))
+    assert.ok(t.includes('Dashboard'))
+  })
+})
+
+describe('AppHeader — Settings vs Billing active state', () => {
+  it('/settings/notifications: Settings active, Billing not', async () => {
+    const ls = links(await renderHeader('owner', '/settings/notifications', true))
+    assert.equal(ls.find((l) => l.text === 'Settings')?.current, true)
+    assert.equal(ls.find((l) => l.text === 'Billing')?.current, false)
+  })
+
+  it('/settings/billing: Billing active, Settings not', async () => {
+    const ls = links(await renderHeader('owner', '/settings/billing', true))
+    assert.equal(ls.find((l) => l.text === 'Billing')?.current, true)
+    assert.equal(ls.find((l) => l.text === 'Settings')?.current, false)
+  })
+
+  it('/settings/team: Settings active', async () => {
+    const ls = links(await renderHeader('admin_agent', '/settings/team', false))
+    assert.equal(ls.find((l) => l.text === 'Settings')?.current, true)
+  })
+})
+
+describe('AppHeader — talent', () => {
+  it('shows Dashboard and Upload; no Videos, Billing, Team, Settings link in the bar', async () => {
+    const ls = links(await renderHeader('talent', '/dashboard', true))
+    const t = texts(ls)
+    assert.ok(t.includes('Dashboard'))
+    assert.ok(t.includes('Upload'))
+    assert.ok(!t.includes('Videos'))
+    assert.ok(!t.includes('Billing'))
+    assert.ok(!t.includes('Team'))
+    assert.equal(ls.find((l) => l.text === 'Upload')?.href, '/upload')
+  })
+
+  it('nav pills are hidden below md (phones use the tab bar)', async () => {
+    const html = await renderHeader('talent', '/dashboard', false)
+    assert.match(html, /<nav aria-label="Main" class="hidden md:flex/)
+  })
+
+  it('has an account menu button with initials, collapsed by default', async () => {
+    const html = await renderHeader('talent', '/dashboard', false)
+    assert.match(
+      html,
+      /<button[^>]*aria-label="Account menu"[^>]*aria-expanded="false"[^>]*aria-controls="talent-name-menu"/
+    )
+    assert.match(html, />JB</)
+    assert.doesNotMatch(html, /Open menu/)
+  })
+
+  it('marks Upload current on /upload', async () => {
+    const ls = links(await renderHeader('talent', '/upload', false))
+    assert.equal(ls.find((l) => l.text === 'Upload')?.current, true)
+    assert.equal(ls.find((l) => l.text === 'Dashboard')?.current, false)
+  })
+})
+
+describe('nav rules', () => {
+  it('showBillingLink / isActivePath / isSettingsActive / initialsOf', async () => {
+    const { showBillingLink, isActivePath, isSettingsActive, initialsOf } =
+      await import('./AppHeader')
+    assert.equal(showBillingLink('owner', true, true), true)
+    assert.equal(showBillingLink('owner', false, true), false)
+    assert.equal(showBillingLink('admin_agent', true, false), false)
+    assert.equal(showBillingLink('admin_agent', true, true), true)
+    assert.equal(showBillingLink('weird', true, true), false)
+    assert.equal(isActivePath('/videos/1', '/videos'), true)
+    assert.equal(isActivePath('/videosX', '/videos'), false)
+    assert.equal(isSettingsActive('/settings'), true)
+    assert.equal(isSettingsActive('/settings/billing'), false)
+    assert.equal(isSettingsActive('/settings/billing/x'), false)
+    assert.equal(initialsOf('Jo Bloggs'), 'JB')
+    assert.equal(initialsOf('jo'), 'J')
+    assert.equal(initialsOf('  '), '?')
   })
 })
