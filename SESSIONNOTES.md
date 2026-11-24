@@ -1068,6 +1068,14 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Follow-up: add the link label as the second line of the "Guest watched" notification (Paper design).
 - **Gotcha (if any):** A migration that adds a column the API selects must be applied BEFORE merge, because main deploys straight to staging. #264 carried a merge gate in its PR body for this. Also, `import 'server-only'` throws under `tsx --test`, so don't add it to modules that unit tests import.
 
+## 2026-11-25 — S5-NAV-006: agents never upload
+
+- **Task:** S5-NAV-006 (GH #255, umbrella #249). Built in parallel with S5-NAV-002 (disjoint FILES, separate worktrees).
+- **Models:** planner=opus, executor=sonnet; code review=sonnet, security review=hudo-security-reviewer
+- **Outcome:** done (PR open)
+- **Notes:** presign, multipart-url and complete now require the caller's role _in the request's agency_ to be talent (the role comes from `requireUploadRole` → `requireMembership(agencyId)`); the agent-supplied `talentId` path is gone and `talent_id` is always the caller. Middleware `uploadRedirectFor` sends anyone without a talent membership from `/upload` to `/dashboard` (307, fails closed on a query error), separate from the 403 role gates. Talent picker and `lib/talent-roster.ts` removed; "Upload new version" only for the owning talent; owner checklist is two steps. Security review: nothing blocking. Follow-ups: `abort` and `thumbnail` still accept agents via `requireUploadRole`; middleware gates read the raw (undecoded) pathname.
+- **Gotcha (if any):** the upload page took the _first_ membership row, which for a user who is an agent at one agency and talent at another picked the agent agency; filter by `role = 'talent'` whenever a page needs "the agency I upload to".
+
 ## 2026-11-26 — S5 Round 1: error states + billing access (ERR-001, ADMIN-001); FLOW-009 spec
 
 - **Task:** S5-ERR-001 (#268), S5-ADMIN-001 (#269), spec PR #267
