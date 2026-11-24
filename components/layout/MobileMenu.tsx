@@ -19,16 +19,41 @@ type Props = {
 /** Agent menu sheet shown below md: Dashboard, Videos, Settings, Billing, Sign out. */
 export function MobileMenu({ open, onClose, displayName, showBilling, isActive }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null)
+  const sheetRef = useRef<HTMLDivElement>(null)
 
-  // Focus moves into the sheet on open; Escape closes it.
+  // Focus moves into the sheet on open and Tab stays inside it (aria-modal);
+  // Escape closes it, and so does widening past md, where the sheet is hidden.
   useEffect(() => {
     if (!open) return
     closeRef.current?.focus()
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        onClose()
+        return
+      }
+      if (e.key !== 'Tab' || !sheetRef.current) return
+      const focusable = sheetRef.current.querySelectorAll<HTMLElement>('a[href], button')
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault()
+        last.focus()
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault()
+        first.focus()
+      }
+    }
+    const wide = window.matchMedia('(min-width: 768px)')
+    function onWide(e: MediaQueryListEvent) {
+      if (e.matches) onClose()
     }
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
+    wide.addEventListener('change', onWide)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      wide.removeEventListener('change', onWide)
+    }
   }, [open, onClose])
 
   if (!open) return null
@@ -43,14 +68,9 @@ export function MobileMenu({ open, onClose, displayName, showBilling, isActive }
   return (
     <div className="fixed inset-0 z-50 md:hidden">
       {/* Backdrop: tapping outside the sheet closes it */}
-      <button
-        type="button"
-        aria-label="Close menu"
-        tabIndex={-1}
-        onClick={onClose}
-        className="absolute inset-0 bg-black/30"
-      />
+      <div aria-hidden="true" onClick={onClose} className="absolute inset-0 bg-black/30" />
       <div
+        ref={sheetRef}
         id={MOBILE_MENU_ID}
         role="dialog"
         aria-modal="true"
@@ -71,13 +91,14 @@ export function MobileMenu({ open, onClose, displayName, showBilling, isActive }
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
-        <nav aria-label="Menu" className="flex flex-col gap-1 px-3 pb-3">
+        <nav aria-label="Mobile" className="flex flex-col gap-1 px-3 pb-3">
           {items.map((item) => {
             const active = isActive(item.href)
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                onClick={onClose}
                 aria-current={active ? 'page' : undefined}
                 className={
                   active

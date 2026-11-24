@@ -21,14 +21,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
   return (
     <div className="min-h-screen flex flex-col">
       <AppHeader displayName={displayName} role={role} hasBillingAccess={hasAccess} />
-      {/* Talent phones get a fixed bottom tab bar: pad the content so it never covers it. */}
-      <div
-        className={
-          isTalent ? 'flex-1 pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0' : 'flex-1'
-        }
-      >
-        {children}
-      </div>
+      <div className="flex-1">{children}</div>
+      {/* Talent phones: fixed bottom tab bar (it brings its own spacer). */}
       {isTalent && <TalentTabBar />}
     </div>
   )

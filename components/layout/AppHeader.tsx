@@ -220,12 +220,18 @@ function TalentNameMenu({ displayName, pathname }: { displayName: string; pathna
   }, [open, close])
 
   return (
-    <div ref={containerRef} className="relative">
+    <div
+      ref={containerRef}
+      className="relative"
+      onBlur={(e) => {
+        // Tabbing out of the open panel closes it.
+        if (open && !containerRef.current?.contains(e.relatedTarget as Node | null)) close(false)
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
         aria-label="Account menu"
-        aria-haspopup="true"
         aria-expanded={open}
         aria-controls="talent-name-menu"
         onClick={() => setOpen((o) => !o)}
@@ -248,6 +254,7 @@ function TalentNameMenu({ displayName, pathname }: { displayName: string; pathna
           <Link
             ref={firstItemRef}
             href="/settings"
+            onClick={() => close(false)}
             aria-current={settingsActive ? 'page' : undefined}
             className={`block rounded-md px-3 py-2 text-sm hover:bg-surface-2 ${
               settingsActive ? 'font-medium text-foreground' : 'text-muted-foreground'

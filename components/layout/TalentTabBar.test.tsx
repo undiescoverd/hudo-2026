@@ -78,3 +78,18 @@ describe('TalentTabBar', () => {
     )
   })
 })
+
+describe('TalentTabBar on the tape page', () => {
+  it('renders nothing on /videos/[id], where the comment input owns the bottom edge', async () => {
+    assert.equal(await render('/videos/abc-123'), '')
+  })
+
+  it('showTalentTabBar is false only under /videos', async () => {
+    const { showTalentTabBar } = await import('./TalentTabBar')
+    assert.equal(showTalentTabBar('/dashboard'), true)
+    assert.equal(showTalentTabBar('/upload'), true)
+    assert.equal(showTalentTabBar('/settings/account'), true)
+    assert.equal(showTalentTabBar('/videos/abc'), false)
+    assert.equal(showTalentTabBar('/videosx'), true)
+  })
+})
