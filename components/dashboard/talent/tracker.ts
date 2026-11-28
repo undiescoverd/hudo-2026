@@ -30,29 +30,27 @@ export function getTrackerSteps(status: VideoStatus): TrackerStep[] {
   }))
 }
 
-/** A video needs the talent when changes are requested, it is still a draft, or it has unread comments. */
-export function needsTalent(video: TalentVideo): boolean {
-  return video.status === 'changes_requested' || video.status === 'draft' || video.unread_count > 0
+export type TalentGroups = {
+  /** changes_requested. */
+  needsYou: TalentVideo[]
+  /** pending_review + in_review (and a draft that has a version). */
+  withAgent: TalentVideo[]
+  approved: TalentVideo[]
 }
 
-function rank(video: TalentVideo): number {
-  if (video.status === 'changes_requested') return 0
-  if (video.status === 'draft') return 1
-  return 2
-}
-
-/** Split into "Your move" (most urgent first, stable otherwise) and "Everything else". */
-export function groupTalentVideos(videos: TalentVideo[]): {
-  yourMove: TalentVideo[]
-  rest: TalentVideo[]
-} {
-  const yourMove = videos
-    .map((v, i) => ({ v, i }))
-    .filter(({ v }) => needsTalent(v))
-    .sort((a, b) => rank(a.v) - rank(b.v) || a.i - b.i)
-    .map(({ v }) => v)
-  const rest = videos.filter((v) => !needsTalent(v))
-  return { yourMove, rest }
+/**
+ * Split into the three overview groups, preserving input order within each.
+ * Zero-version drafts are already dropped by getTalentVideos. A draft that does
+ * have a version is treated like a submitted video (With your agent).
+ */
+export function groupTalentVideos(videos: TalentVideo[]): TalentGroups {
+  const groups: TalentGroups = { needsYou: [], withAgent: [], approved: [] }
+  for (const v of videos) {
+    if (v.status === 'changes_requested') groups.needsYou.push(v)
+    else if (v.status === 'approved') groups.approved.push(v)
+    else groups.withAgent.push(v)
+  }
+  return groups
 }
 
 /** The "why" line under the title. `emphasis` is rendered in coral text. */
@@ -66,7 +64,8 @@ export function getRowReason(video: TalentVideo): { emphasis?: string; text: str
         text: '',
       }
     case 'draft':
-      return { emphasis: 'Not submitted yet', text: '' }
+      // Not formally submitted (the tracker stays on "Uploaded"), but the agent can see it.
+      return { text: 'Uploaded, with your agent' }
     case 'pending_review':
       return { text: 'Submitted, waiting for your agent' }
     case 'in_review':
@@ -90,9 +89,6 @@ export function getRowAction(video: TalentVideo): RowAction {
       label: `Upload v${video.latest_version + 1}`,
       href: `/upload?videoId=${video.id}`,
     }
-  }
-  if (video.status === 'draft') {
-    return { kind: 'link', label: 'Open to submit', href: `/videos/${video.id}` }
   }
   if (video.unread_count > 0) {
     return { kind: 'link', label: 'Read comments', href: `/videos/${video.id}` }

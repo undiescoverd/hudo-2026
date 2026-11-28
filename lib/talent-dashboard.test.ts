@@ -330,3 +330,50 @@ describe('getTalentVideos — agency label', async () => {
     assert.deepEqual(scopeFilter?.args[1], ['ag1', 'ag2'])
   })
 })
+
+describe('getTalentVideos — zero-version drafts', async () => {
+  // Real PostgREST shape: video_versions is a one-to-many embed (array),
+  // agencies a to-one embed (object).
+  const row = (id: string, status: string, video_versions: unknown[]) => ({
+    id,
+    title: id,
+    status,
+    thumbnail_r2_key: null,
+    created_at: '2026-01-01T00:00:00Z',
+    video_versions,
+    agencies: { name: 'Agency A' },
+  })
+
+  it('hides a draft with no versions but keeps drafts with a version and other statuses', async () => {
+    const { getTalentVideos } = await import('./talent-dashboard')
+    const { supabase } = makeQueryStub(
+      [
+        row('empty-draft', 'draft', []),
+        row('draft-with-version', 'draft', [{ id: 'vv1', version_number: 1 }]),
+        row('approved', 'approved', [{ id: 'vv2', version_number: 1 }]),
+      ],
+      [],
+      []
+    )
+    const { data, error } = await getTalentVideos({
+      supabase: supabase as any,
+      user_id: 'u1',
+      agency_ids: ['ag1'],
+    })
+    assert.equal(error, null)
+    assert.deepEqual(
+      data.map((d) => d.id),
+      ['draft-with-version', 'approved']
+    )
+  })
+
+  it('selects video_versions through the named FK', async () => {
+    const { getTalentVideos } = await import('./talent-dashboard')
+    const { supabase, calls } = makeQueryStub([], [], [])
+    await getTalentVideos({ supabase: supabase as any, user_id: 'u1', agency_ids: ['ag1'] })
+    assert.match(
+      calls.find((c) => c.table === 'videos')!.select ?? '',
+      /video_versions!video_versions_video_id_fkey/
+    )
+  })
+})
