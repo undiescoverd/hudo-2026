@@ -9,6 +9,8 @@ export const MOBILE_MENU_ID = 'mobile-menu'
 type Props = {
   open: boolean
   onClose: () => void
+  /** Called when a link is followed; defaults to onClose. Lets the header skip restoring focus. */
+  onNavigate?: () => void
   displayName: string
   /** Whether to list Billing (owner-only; computed by the header). */
   showBilling: boolean
@@ -17,7 +19,14 @@ type Props = {
 }
 
 /** Agent menu sheet shown below md: Dashboard, Videos, Settings, Billing, Sign out. */
-export function MobileMenu({ open, onClose, displayName, showBilling, isActive }: Props) {
+export function MobileMenu({
+  open,
+  onClose,
+  onNavigate,
+  displayName,
+  showBilling,
+  isActive,
+}: Props) {
   const closeRef = useRef<HTMLButtonElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
 
@@ -98,7 +107,7 @@ export function MobileMenu({ open, onClose, displayName, showBilling, isActive }
               <Link
                 key={item.href}
                 href={item.href}
-                onClick={onClose}
+                onClick={onNavigate ?? onClose}
                 aria-current={active ? 'page' : undefined}
                 className={
                   active

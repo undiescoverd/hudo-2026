@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 // tsx compiles JSX with the classic runtime; the components rely on Next's automatic one.
 ;(globalThis as unknown as { React: unknown }).React = React
 
-async function render(pathname: string) {
+async function render(pathname: string, role = 'talent') {
   const { PathnameContext } =
     await import('next/dist/shared/lib/hooks-client-context.shared-runtime')
   const { TalentTabBar } = await import('./TalentTabBar')
@@ -19,7 +19,7 @@ async function render(pathname: string) {
     React.createElement(
       PathnameContext.Provider,
       { value: pathname },
-      React.createElement(TalentTabBar)
+      React.createElement(TalentTabBar, { role })
     )
   )
 }
@@ -84,12 +84,7 @@ describe('TalentTabBar on the tape page', () => {
     assert.equal(await render('/videos/abc-123'), '')
   })
 
-  it('showTalentTabBar is false only under /videos', async () => {
-    const { showTalentTabBar } = await import('./TalentTabBar')
-    assert.equal(showTalentTabBar('/dashboard'), true)
-    assert.equal(showTalentTabBar('/upload'), true)
-    assert.equal(showTalentTabBar('/settings/account'), true)
-    assert.equal(showTalentTabBar('/videos/abc'), false)
-    assert.equal(showTalentTabBar('/videosx'), true)
+  it('renders nothing for an unknown role', async () => {
+    assert.equal(await render('/dashboard', 'mystery'), '')
   })
 })

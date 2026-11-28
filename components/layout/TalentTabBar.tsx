@@ -3,25 +3,17 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { Home, Upload } from 'lucide-react'
-import { isActivePath } from './AppHeader'
+import { isActivePath, showTalentTabBar } from '@/lib/nav-rules'
 
 const TABS = [
   { label: 'Dashboard', href: '/dashboard', Icon: Home },
   { label: 'Upload', href: '/upload', Icon: Upload },
 ] as const
 
-/**
- * The tape page (/videos/[id]) has no tab bar: it has a back link and its own
- * sticky comment input at the bottom, which the bar would cover (Paper T7).
- */
-export function showTalentTabBar(pathname: string): boolean {
-  return !isActivePath(pathname, '/videos')
-}
-
 /** Talent phone bottom tab bar (below md). z-30 keeps it under the header (z-40) and cookie banner (z-50). */
-export function TalentTabBar() {
+export function TalentTabBar({ role }: { role: string }) {
   const pathname = usePathname() ?? ''
-  if (!showTalentTabBar(pathname)) return null
+  if (!showTalentTabBar(role, pathname)) return null
   return (
     <>
       {/* In-flow spacer the same height as the bar, so page content never sits under it. */}

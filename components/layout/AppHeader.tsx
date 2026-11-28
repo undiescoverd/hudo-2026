@@ -6,6 +6,15 @@ import { usePathname } from 'next/navigation'
 import { ChevronDown, Menu } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { isBillingEnabled } from '@/lib/feature-flags'
+import {
+  initialsOf,
+  isActivePath,
+  isNavItemActive,
+  isSettingsActive,
+  isStaffRole,
+  isTalentRole,
+  showBillingLink,
+} from '@/lib/nav-rules'
 import { MobileMenu, MOBILE_MENU_ID } from './MobileMenu'
 
 type Props = {
@@ -13,48 +22,6 @@ type Props = {
   role: string
   /** Owner, or an admin agent the owner granted billing access to (lib/billing-access). */
   hasBillingAccess: boolean
-}
-
-// ---------------------------------------------------------------------------
-// Pure nav rules (exported for tests and the tab bar)
-// ---------------------------------------------------------------------------
-
-export function isActivePath(pathname: string, href: string): boolean {
-  return pathname === href || pathname.startsWith(href + '/')
-}
-
-const STAFF_ROLES: ReadonlySet<string> = new Set(['owner', 'admin_agent', 'agent'])
-
-/**
- * Explicit role set (never `roleAtLeast`, which fails open). Anything that is not a known staff
- * role, including talent and unknown roles, gets the minimal talent-style header.
- */
-export function isStaffRole(role: string): boolean {
-  return STAFF_ROLES.has(role)
-}
-
-/**
- * Billing link rule (S5-ADMIN-001, unchanged): billing enabled and the user has billing access
- * (owner, or an admin agent granted `can_manage_billing`). Staff headers only.
- */
-export function showBillingLink(
-  role: string,
-  billingEnabled: boolean,
-  hasBillingAccess: boolean
-): boolean {
-  return isStaffRole(role) && billingEnabled && hasBillingAccess
-}
-
-/** Settings is active on every /settings/* page except /settings/billing (Billing owns that one). */
-export function isSettingsActive(pathname: string): boolean {
-  return isActivePath(pathname, '/settings') && !isActivePath(pathname, '/settings/billing')
-}
-
-export function initialsOf(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean)
-  if (parts.length === 0) return '?'
-  const letters = parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0][0]
-  return letters.toUpperCase()
 }
 
 const NAV_ACTIVE = 'rounded-md bg-surface-2 px-3 py-1.5 text-sm font-medium text-foreground'
@@ -76,7 +43,8 @@ function Logo() {
 
 export function AppHeader({ displayName, role, hasBillingAccess }: Props) {
   const pathname = usePathname() ?? ''
-  const isTalent = !isStaffRole(role)
+  const isStaff = isStaffRole(role)
+  const isTalent = isTalentRole(role)
   const showBilling = showBillingLink(role, isBillingEnabled(), hasBillingAccess)
 
   const activeAt = (href: string) => isActivePath(pathname, href)
@@ -85,10 +53,13 @@ export function AppHeader({ displayName, role, hasBillingAccess }: Props) {
 
   const [menuOpen, setMenuOpen] = useState(false)
   const menuButtonRef = useRef<HTMLButtonElement>(null)
+  // Escape / X button: close and give focus back to the menu button.
   const closeMenu = useCallback(() => {
     setMenuOpen(false)
     menuButtonRef.current?.focus()
   }, [])
+  // Following a link: close without restoring focus (the new page owns it).
+  const closeMenuQuietly = useCallback(() => setMenuOpen(false), [])
 
   // Close the sheet on route change (without stealing focus from the new page).
   useEffect(() => {
@@ -111,13 +82,15 @@ export function AppHeader({ displayName, role, hasBillingAccess }: Props) {
         <Logo />
 
         {/* Talent phones use the bottom tab bar instead of these pills */}
-        <nav aria-label="Main" className="hidden md:flex items-center gap-1">
-          {pill('/dashboard', 'Dashboard')}
-          {isTalent ? pill('/upload', 'Upload') : pill('/videos', 'Videos')}
-        </nav>
+        {(isStaff || isTalent) && (
+          <nav aria-label="Main" className="hidden md:flex items-center gap-1">
+            {pill('/dashboard', 'Dashboard')}
+            {isTalent ? pill('/upload', 'Upload') : pill('/videos', 'Videos')}
+          </nav>
+        )}
 
         <div className="ml-auto flex items-center gap-3">
-          {isTalent ? (
+          {!isStaff ? (
             <>
               <NotificationBell />
               <TalentNameMenu displayName={displayName} pathname={pathname} />
@@ -166,19 +139,14 @@ export function AppHeader({ displayName, role, hasBillingAccess }: Props) {
         </div>
       </div>
 
-      {!isTalent && (
+      {isStaff && (
         <MobileMenu
           open={menuOpen}
           onClose={closeMenu}
+          onNavigate={closeMenuQuietly}
           displayName={displayName}
           showBilling={showBilling}
-          isActive={(href) =>
-            href === '/settings'
-              ? settingsActive
-              : href === '/settings/billing'
-                ? billingActive
-                : activeAt(href)
-          }
+          isActive={(href) => isNavItemActive(pathname, href)}
         />
       )}
     </header>
@@ -220,14 +188,7 @@ function TalentNameMenu({ displayName, pathname }: { displayName: string; pathna
   }, [open, close])
 
   return (
-    <div
-      ref={containerRef}
-      className="relative"
-      onBlur={(e) => {
-        // Tabbing out of the open panel closes it.
-        if (open && !containerRef.current?.contains(e.relatedTarget as Node | null)) close(false)
-      }}
-    >
+    <div ref={containerRef} className="relative">
       <button
         ref={buttonRef}
         type="button"

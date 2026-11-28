@@ -1,4 +1,5 @@
-import { AppHeader, isStaffRole } from '@/components/layout/AppHeader'
+import { AppHeader } from '@/components/layout/AppHeader'
+import { isTalentRole } from '@/lib/nav-rules'
 import { TalentTabBar } from '@/components/layout/TalentTabBar'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { getCurrentUserRole } from '@/lib/auth-helpers'
@@ -16,14 +17,14 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   const meta = user?.user_metadata as Record<string, string> | undefined
   const displayName = meta?.full_name ?? meta?.name ?? user?.email?.split('@')[0] ?? 'User'
-  const isTalent = !isStaffRole(role)
+  const isTalent = isTalentRole(role)
 
   return (
     <div className="min-h-screen flex flex-col">
       <AppHeader displayName={displayName} role={role} hasBillingAccess={hasAccess} />
       <div className="flex-1">{children}</div>
       {/* Talent phones: fixed bottom tab bar (it brings its own spacer). */}
-      {isTalent && <TalentTabBar />}
+      {isTalent && <TalentTabBar role={role} />}
     </div>
   )
 }

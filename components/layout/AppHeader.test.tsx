@@ -116,11 +116,16 @@ describe('AppHeader — Billing rule', () => {
 })
 
 describe('AppHeader — unknown role', () => {
-  it('gets the minimal talent-style header, no staff links', async () => {
-    const t = texts(links(await renderHeader('mystery', '/dashboard', true, true)))
-    assert.ok(!t.includes('Videos'))
-    assert.ok(!t.includes('Billing'))
-    assert.ok(t.includes('Dashboard'))
+  it('gets logo, bell and name menu only: no Upload, Videos, Billing or nav pills', async () => {
+    const html = await renderHeader('mystery', '/dashboard', true, true)
+    const t = texts(links(html))
+    for (const x of ['Dashboard', 'Upload', 'Videos', 'Billing', 'Settings']) {
+      assert.ok(!t.includes(x), x)
+    }
+    assert.ok(t.includes('Hudo'))
+    assert.match(html, /Notifications/)
+    assert.match(html, /aria-label="Account menu"/)
+    assert.doesNotMatch(html, /aria-label="Main"/)
   })
 })
 
@@ -174,25 +179,5 @@ describe('AppHeader — talent', () => {
     const ls = links(await renderHeader('talent', '/upload', false))
     assert.equal(ls.find((l) => l.text === 'Upload')?.current, true)
     assert.equal(ls.find((l) => l.text === 'Dashboard')?.current, false)
-  })
-})
-
-describe('nav rules', () => {
-  it('showBillingLink / isActivePath / isSettingsActive / initialsOf', async () => {
-    const { showBillingLink, isActivePath, isSettingsActive, initialsOf } =
-      await import('./AppHeader')
-    assert.equal(showBillingLink('owner', true, true), true)
-    assert.equal(showBillingLink('owner', false, true), false)
-    assert.equal(showBillingLink('admin_agent', true, false), false)
-    assert.equal(showBillingLink('admin_agent', true, true), true)
-    assert.equal(showBillingLink('weird', true, true), false)
-    assert.equal(isActivePath('/videos/1', '/videos'), true)
-    assert.equal(isActivePath('/videosX', '/videos'), false)
-    assert.equal(isSettingsActive('/settings'), true)
-    assert.equal(isSettingsActive('/settings/billing'), false)
-    assert.equal(isSettingsActive('/settings/billing/x'), false)
-    assert.equal(initialsOf('Jo Bloggs'), 'JB')
-    assert.equal(initialsOf('jo'), 'J')
-    assert.equal(initialsOf('  '), '?')
   })
 })
