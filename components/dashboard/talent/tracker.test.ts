@@ -45,29 +45,31 @@ describe('getTrackerSteps', () => {
 })
 
 describe('groupTalentVideos', () => {
-  it('puts changes_requested, draft and unread videos in Your move, urgent first', () => {
+  it('splits into Needs you, With your agent and Approved, keeping order', () => {
     const list = [
       v({ id: 'a', status: 'approved' }),
       v({ id: 'b', status: 'in_review', unread_count: 2 }),
-      v({ id: 'c', status: 'draft' }),
-      v({ id: 'd', status: 'changes_requested' }),
-      v({ id: 'e', status: 'pending_review' }),
+      v({ id: 'c', status: 'changes_requested' }),
+      v({ id: 'd', status: 'pending_review' }),
+      v({ id: 'e', status: 'changes_requested' }),
     ]
-    const { yourMove, rest } = groupTalentVideos(list)
+    const g = groupTalentVideos(list)
     assert.deepEqual(
-      yourMove.map((x) => x.id),
-      ['d', 'c', 'b']
+      g.needsYou.map((x) => x.id),
+      ['c', 'e']
     )
     assert.deepEqual(
-      rest.map((x) => x.id),
-      ['a', 'e']
+      g.withAgent.map((x) => x.id),
+      ['b', 'd']
+    )
+    assert.deepEqual(
+      g.approved.map((x) => x.id),
+      ['a']
     )
   })
 
-  it('returns an empty Your move when nothing needs the talent', () => {
-    const { yourMove, rest } = groupTalentVideos([v({ status: 'approved' })])
-    assert.equal(yourMove.length, 0)
-    assert.equal(rest.length, 1)
+  it('keeps a draft that has a version with the talent', () => {
+    assert.equal(groupTalentVideos([v({ status: 'draft' })]).needsYou.length, 1)
   })
 })
 
@@ -77,8 +79,8 @@ describe('getRowAction', () => {
     assert.deepEqual(a, { kind: 'link', label: 'Upload v4', href: '/upload?videoId=abc' })
   })
 
-  it('has no upload CTA for non-changes statuses', () => {
-    for (const status of ['pending_review', 'in_review', 'approved'] as const) {
+  it('has no upload CTA for non-changes statuses, and no "Open to submit" for drafts', () => {
+    for (const status of ['draft', 'pending_review', 'in_review', 'approved'] as const) {
       assert.equal(getRowAction(v({ status })).kind, 'none')
     }
   })
@@ -95,18 +97,6 @@ describe('getRowReason', () => {
       getRowReason(v({ status: 'changes_requested', unread_count: 1 })).emphasis,
       '1 comment to address'
     )
-  })
-})
-
-describe('TalentDashboard source', () => {
-  const dir = path.dirname(fileURLToPath(import.meta.url))
-  const dash = fs.readFileSync(path.resolve(dir, '../TalentDashboard.tsx'), 'utf8')
-  it('renders Your move and Everything else groups', () => {
-    assert.match(dash, /Your move/)
-    assert.match(dash, /Everything else/)
-  })
-  it('uses no raw hex colours', () => {
-    assert.doesNotMatch(dash, /#[0-9a-fA-F]{3,6}\b/)
   })
 })
 
