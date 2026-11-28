@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { safeRedirect } from '@/lib/auth-validation'
@@ -31,6 +31,14 @@ export function prefillEmail(raw: string | null): string {
   return EMAIL_RE.test(value) ? value : ''
 }
 
+/** The current URL without the `email` param (keeps path, `redirect` and anything else). */
+export function urlWithoutEmail(pathname: string, search: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('email')
+  const qs = params.toString()
+  return qs ? `${pathname}?${qs}` : pathname
+}
+
 export function SignInFooter() {
   return (
     <div className="space-y-1 text-center text-sm text-muted-foreground">
@@ -54,6 +62,17 @@ export default function SignInForm() {
   const [fieldErrors, setFieldErrors] = useState<FieldError>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // The email was only needed to prefill the field: keep it out of the address bar,
+  // history and any URL-capturing tooling.
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('email')) return
+    window.history.replaceState(
+      window.history.state,
+      '',
+      urlWithoutEmail(window.location.pathname, window.location.search)
+    )
+  }, [])
 
   function handleForgotPasswordClick() {
     const trimmedEmail = email.trim()

@@ -61,6 +61,27 @@ describe('SignInForm rendering', () => {
   })
 })
 
+describe('email param is dropped from the URL', () => {
+  before(async () => {
+    mod = await import('./signin-form')
+  })
+  it('keeps redirect=/dashboard and removes email', () => {
+    assert.equal(
+      mod.urlWithoutEmail('/auth/signin', '?email=a%40b.co&redirect=/dashboard'),
+      '/auth/signin?redirect=%2Fdashboard'
+    )
+    assert.equal(mod.urlWithoutEmail('/auth/signin', '?email=a%40b.co'), '/auth/signin')
+  })
+  it('the redirect that remains still resolves to /dashboard', () => {
+    const q = mod.urlWithoutEmail('/auth/signin', '?email=a%40b.co&redirect=/dashboard')
+    const redirect = new URL(q, 'http://localhost').searchParams.get('redirect')
+    assert.equal(safeRedirect(redirect), '/dashboard')
+  })
+  it('the page still renders with redirect and email present', () => {
+    assert.match(render('email=a%40b.co&redirect=/dashboard'), /value="a@b.co"/)
+  })
+})
+
 describe('sign-in redirect param', () => {
   it('rejects malicious redirects and keeps /dashboard', () => {
     assert.equal(safeRedirect('//evil.com'), '/dashboard')

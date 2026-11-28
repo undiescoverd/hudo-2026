@@ -10,14 +10,17 @@ export type InviteInfo = {
   signedInEmail?: string | null
 }
 
+/** Case-insensitive, whitespace-trimmed email comparison (shared by client and server). */
+export function sameEmail(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase()
+}
+
 export type InviteMode = 'mismatch' | 'signed-in' | 'new-user' | 'existing-user'
 
 /** Which version of the invite page to show. */
 export function getInviteMode(inv: InviteInfo): InviteMode {
   if (inv.signedInEmail) {
-    return inv.email && inv.signedInEmail.toLowerCase() === inv.email.toLowerCase()
-      ? 'signed-in'
-      : 'mismatch'
+    return inv.email && sameEmail(inv.signedInEmail, inv.email) ? 'signed-in' : 'mismatch'
   }
   return inv.userExists ? 'existing-user' : 'new-user'
 }
@@ -26,6 +29,9 @@ export function getInviteMode(inv: InviteInfo): InviteMode {
 export function signInFallbackUrl(email: string): string {
   return `/auth/signin?email=${encodeURIComponent(email)}&redirect=${HOME_PATH}`
 }
+
+export const ACCOUNT_INCOMPLETE_MESSAGE =
+  "We couldn't finish setting up your account. Sign out and accept the invite again, or contact support."
 
 export type AcceptOutcome =
   | { kind: 'signed-in'; to: string }
@@ -62,6 +68,10 @@ export async function acceptInvite(opts: {
   const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string }
   if (!res.ok) {
     if (res.status === 410) return { kind: 'invalid' }
+    // Signed in as the invitee but with no profile row: the server asks for new-user details.
+    if (mode === 'signed-in' && res.status === 400) {
+      return { kind: 'error', message: ACCOUNT_INCOMPLETE_MESSAGE, code: 'account_incomplete' }
+    }
     return {
       kind: 'error',
       message: data.error ?? 'Failed to accept invitation.',

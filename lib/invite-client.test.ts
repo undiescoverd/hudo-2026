@@ -6,7 +6,14 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { randomBytes } from 'node:crypto'
-import { acceptInvite, getInviteMode, signInFallbackUrl, type InviteInfo } from './invite-client'
+import {
+  ACCOUNT_INCOMPLETE_MESSAGE,
+  acceptInvite,
+  sameEmail,
+  getInviteMode,
+  signInFallbackUrl,
+  type InviteInfo,
+} from './invite-client'
 import { safeRedirect } from './auth-validation'
 
 // Generated per run: no credential literal in source (public repo).
@@ -167,6 +174,36 @@ describe('acceptInvite', () => {
       fetchFn: f.fn,
     })
     assert.deepEqual(out, { kind: 'invalid' })
+  })
+})
+
+describe('signed-in edge cases', () => {
+  it('trims and lowercases when comparing emails', () => {
+    assert.equal(sameEmail(' Talent@Example.com ', 'talent@example.com'), true)
+    assert.equal(getInviteMode({ ...newUser, signedInEmail: ' TALENT@example.com ' }), 'signed-in')
+    assert.equal(sameEmail('a@b.co', 'c@b.co'), false)
+  })
+
+  it('matching session with no profile row (server 400) gets a friendly message', async () => {
+    const f = fakeFetch({
+      '/api/invitations/accept': {
+        status: 400,
+        body: { error: 'Password is required for new users' },
+      },
+    })
+    const out = await acceptInvite({
+      token: TOKEN,
+      invitation: { ...newUser, signedInEmail: 'talent@example.com' },
+      fullName: '',
+      password: '',
+      fetchFn: f.fn,
+    })
+    assert.deepEqual(out, {
+      kind: 'error',
+      message: ACCOUNT_INCOMPLETE_MESSAGE,
+      code: 'account_incomplete',
+    })
+    assert.match(ACCOUNT_INCOMPLETE_MESSAGE, /Sign out and accept the invite again/)
   })
 })
 

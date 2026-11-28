@@ -35,6 +35,7 @@ export default function InviteAcceptPage() {
   const [serverError, setServerError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
+  const [needsSignOut, setNeedsSignOut] = useState(false)
 
   useEffect(() => {
     async function validate() {
@@ -72,7 +73,10 @@ export default function InviteAcceptPage() {
         return
       }
       if (outcome.kind === 'invalid') setState('invalid')
-      else setServerError(outcome.message)
+      else {
+        setServerError(outcome.message)
+        setNeedsSignOut(outcome.code === 'account_incomplete')
+      }
     } catch {
       setServerError('An unexpected error occurred. Please try again.')
     } finally {
@@ -216,6 +220,16 @@ export default function InviteAcceptPage() {
               <p role="alert" className="text-sm text-destructive">
                 {serverError}
               </p>
+            )}
+            {needsSignOut && (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                disabled={signingOut}
+                className="w-full rounded-md border border-input px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
+              >
+                {signingOut ? 'Signing out...' : 'Sign out'}
+              </button>
             )}
 
             <button

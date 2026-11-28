@@ -61,8 +61,9 @@ const TOKEN_PATH_RE = /(\/guest\/|\/auth\/invite\/)[^/?#]+/g
  * Secret-bearing query params:
  * - `token=` (e.g. /api/invitations/validate?token=...)
  * - `code=` (e.g. /auth/callback?code=... — Supabase PKCE single-use auth code)
+ * - `email=` (PII: /auth/signin?email=... after an invite accept falls back to sign-in)
  */
-const TOKEN_QUERY_RE = /([?&](?:token|code)=)[^&#]*/gi
+const TOKEN_QUERY_RE = /([?&](?:token|code|email)=)[^&#]*/gi
 
 /** Redacts secret path segments and token query params from a URL string. */
 export function redactSecretUrl(url: string): string {

@@ -26,12 +26,13 @@ async function lookupSessionUser(): Promise<SessionUser | null> {
   }
 }
 
-/** Seam so route tests can stand in for the cookie session (next/headers needs a live request). */
+/**
+ * TEST-ONLY SEAM: production code must never reassign `lookup`.
+ * Route tests swap it because next/headers `cookies()` needs a live request and the
+ * esbuild-compiled exports of next/headers and this module are getter-only (unpatchable).
+ * Seam so route tests can stand in for the cookie session (next/headers needs a live request). */
 export const sessionDeps: { lookup: () => Promise<SessionUser | null> } = {
   lookup: lookupSessionUser,
 }
 
-/** Case-insensitive email comparison. */
-export function sameEmail(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase()
-}
+export { sameEmail } from '@/lib/invite-client'
