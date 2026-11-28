@@ -201,20 +201,41 @@ describe('getAgencyVideos — data transformation', async () => {
     updated_at: '2026-01-05T00:00:00Z',
     talent_id: 'u1',
     agency_id: 'ag1',
-    users: [{ full_name: 'Jane Talent' }],
+    users: { full_name: 'Jane Talent' },
     video_versions: [
       { version_number: 2, created_at: '2026-01-05T00:00:00Z' },
       { version_number: 1, created_at: '2026-01-01T00:00:00Z' },
     ],
   }
 
-  it('extracts talent_name from nested users array', async () => {
+  it('extracts talent_name from the to-one users embed (an object, as PostgREST returns it)', async () => {
     const { getAgencyVideos } = await import('./dashboard')
     const { supabase } = makeQueryStub([sampleVideoRow], [])
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
     assert.equal(data[0]?.talent_name, 'Jane Talent')
+  })
+
+  it('still reads talent_name if the embed arrives as an array', async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const { supabase } = makeQueryStub(
+      [{ ...sampleVideoRow, users: [{ full_name: 'Jane Talent' }] }],
+      []
+    )
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
+    assert.equal(data[0]?.talent_name, 'Jane Talent')
+  })
+
+  it("falls back to 'Unknown' when the embed is null", async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const { supabase } = makeQueryStub([{ ...sampleVideoRow, users: null }], [])
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
+    assert.equal(data[0]?.talent_name, 'Unknown')
   })
 
   it('picks the highest version_number as latest_version', async () => {
