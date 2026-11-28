@@ -3,15 +3,15 @@
  * layout) call these, and a function exported from a client module is only a client reference there.
  */
 
+import { isAgentPlusRole } from '@/lib/roles'
+
 export function isActivePath(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(href + '/')
 }
 
-const STAFF_ROLES: ReadonlySet<string> = new Set(['owner', 'admin_agent', 'agent'])
-
-/** Explicit role set (never `roleAtLeast`, which fails open on unknown roles). */
+/** The canonical agent-plus set from lib/roles (never `roleAtLeast`, which fails open). */
 export function isStaffRole(role: string): boolean {
-  return STAFF_ROLES.has(role)
+  return isAgentPlusRole(role)
 }
 
 export function isTalentRole(role: string): boolean {
