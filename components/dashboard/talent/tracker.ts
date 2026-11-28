@@ -64,6 +64,8 @@ export function getRowReason(video: TalentVideo): { emphasis?: string; text: str
         text: '',
       }
     case 'draft':
+      // Not formally submitted (the tracker stays on "Uploaded"), but the agent can see it.
+      return { text: 'Uploaded, with your agent' }
     case 'pending_review':
       return { text: 'Submitted, waiting for your agent' }
     case 'in_review':

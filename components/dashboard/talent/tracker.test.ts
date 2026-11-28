@@ -106,6 +106,12 @@ describe('getRowAction', () => {
 })
 
 describe('getRowReason', () => {
+  it('does not call a draft "submitted", matching its Uploaded tracker step', () => {
+    const video = v({ status: 'draft' })
+    assert.equal(getRowReason(video).text, 'Uploaded, with your agent')
+    assert.equal(getTrackerSteps('draft').find((s) => s.state === 'now')?.label, 'Uploaded')
+  })
+
   it('counts comments to address for changes_requested', () => {
     assert.equal(
       getRowReason(v({ status: 'changes_requested', unread_count: 1 })).emphasis,
