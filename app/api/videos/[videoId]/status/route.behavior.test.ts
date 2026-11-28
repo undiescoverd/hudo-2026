@@ -41,6 +41,7 @@ const TALENT = '55555555-5555-4555-8555-555555555555'
 let videoTalent: string | null = null // null = the default non-caller talent; 'none' = no talent
 let emailEnabled: boolean | null = true // null = no notification_preferences row
 let resendFails = false
+let agentFullName: string | null = 'Alex Agent' // null = no full_name, so the route falls back to the email
 const talentEmail = 'talent@status-route.test'
 
 let PATCH: (req: NextRequest, ctx: { params: { videoId: string } }) => Promise<Response>
@@ -94,7 +95,7 @@ function installFetch() {
         role: 'authenticated',
         email: 'agent@status-route.test',
         app_metadata: {},
-        user_metadata: { full_name: 'Alex Agent' },
+        user_metadata: agentFullName === null ? {} : { full_name: agentFullName },
         created_at: new Date().toISOString(),
       })
     }
@@ -216,6 +217,7 @@ afterEach(() => {
   videoTalent = null
   emailEnabled = true
   resendFails = false
+  agentFullName = 'Alex Agent'
 })
 
 const bells = () =>
@@ -247,6 +249,16 @@ describe('PATCH status — talent alerts (S5-NOTIF-001)', () => {
     assert.match(mail.html, /Alex Agent/)
     assert.match(mail.html, /href="https:\/\/app\.status-route\.test\/videos\//)
     assert.equal(stamps().length, 1)
+  })
+
+  it('agent with no full name: the email says "Your agent", never their address', async () => {
+    videoTalent = TALENT
+    agentFullName = null
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    const mail = emails()[0].body as { html: string; text?: string }
+    assert.doesNotMatch(JSON.stringify(mail), /agent@status-route\\.test/)
+    assert.match(mail.html, /Your agent approved/)
   })
 
   it('approved: bell plus email', async () => {

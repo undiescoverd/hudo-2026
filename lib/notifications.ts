@@ -8,6 +8,8 @@ import {
 } from '@/lib/email-templates/comments-batch'
 import { renderStatusChangeEmail } from '@/lib/email-templates/status-change'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { isEmailLike } from '@/lib/video-status'
+import { isValidUUID } from '@/lib/validation'
 
 /**
  * Inserts one notification row per eligible agency member (excluding the comment author).
@@ -250,6 +252,12 @@ export async function notifyTalentOfStatusChange(
     const admin = deps?.admin ?? createAdminClient()
     const emailSender = deps?.emailSender ?? defaultSendEmail
     const title = videoTitle?.trim() || 'your video'
+    // The route falls back to the agent's email or id when they have no full name; never
+    // put either in the talent's email.
+    const agentLabel =
+      actorName.trim() && !isEmailLike(actorName) && !isValidUUID(actorName.trim())
+        ? actorName.trim()
+        : 'Your agent'
 
     const { data: row, error: insertError } = await admin
       .from('notifications')
@@ -288,7 +296,7 @@ export async function notifyTalentOfStatusChange(
     const rendered = renderStatusChangeEmail({
       recipientName: (userRes.data?.full_name as string) || 'there',
       videoTitle: title,
-      agentName: actorName,
+      agentName: agentLabel,
       status,
       videoUrl: `${appUrl}/videos/${videoId}`,
     })
@@ -306,8 +314,10 @@ export async function notifyTalentOfStatusChange(
       console.error('[notifications:talentStatus] sent_at stamp failed:', stampError.message)
     }
   } catch (err) {
-    console.error('[notifications:talentStatus] Failed:', err)
-    Sentry.captureException(err)
+    // Class label + error name only: provider messages can echo the recipient's address.
+    const errName = err instanceof Error ? err.name : 'UnknownError'
+    console.error(`[notifications:talentStatus] talent status email failed (${errName})`)
+    Sentry.captureException(new Error(`talent status email failed (${errName})`))
   }
 }
 

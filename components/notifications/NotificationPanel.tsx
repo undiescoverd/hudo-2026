@@ -186,7 +186,9 @@ export function NotificationPanel({
                     />
                   )}
                   <div className={!n.read_at ? '' : 'ml-4'}>
-                    <p className="text-sm font-medium text-gray-900">{notificationTitle(n)}</p>
+                    <p className="text-sm font-medium text-gray-900 break-words line-clamp-2">
+                      {notificationTitle(n)}
+                    </p>
                     {n.type !== 'guest_viewed' &&
                       n.type !== 'status_changed' &&
                       n.payload &&
