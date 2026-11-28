@@ -6,6 +6,7 @@ import { AGENT_ROLES } from '@/lib/auth-helpers'
 import { isVideoStatus, canTransition, statusGuardError, isEmailLike } from '@/lib/video-status'
 import { isValidUUID } from '@/lib/validation'
 import type { UserRole } from '@/lib/auth'
+import { notifyTalentOfStatusChange } from '@/lib/notifications'
 
 /**
  * PATCH /api/videos/:videoId/status
@@ -20,6 +21,9 @@ import type { UserRole } from '@/lib/auth'
  *  - Rate-limited: 20 req / IP / min
  *  - audit_log insert is REQUIRED — endpoint never succeeds without it
  */
+
+// Statuses that bell AND email the talent straight away (S5-NOTIF-001).
+const TALENT_EMAILED_STATUSES: ReadonlySet<string> = new Set(['changes_requested', 'approved'])
 
 const STATUS_RATE_LIMIT = 20 // max requests per window
 const STATUS_RATE_WINDOW = 60 // 1 minute in seconds
@@ -134,7 +138,7 @@ export async function PATCH(request: NextRequest, { params }: { params: { videoI
   // Look up the video using the auth-session client — RLS confirms visibility
   const { data: video, error: videoError } = await supabase
     .from('videos')
-    .select('id, agency_id, talent_id, status, active_version_id')
+    .select('id, agency_id, talent_id, title, status, active_version_id')
     .eq('id', videoId)
     .maybeSingle()
 
@@ -283,6 +287,16 @@ export async function PATCH(request: NextRequest, { params }: { params: { videoI
         { status: 500 }
       )
     }
+    // Bell only, no email, for the automatic In review. Awaited (Vercel freezes at response).
+    await notifyTalentOfStatusChange({
+      agencyId: video.agency_id as string,
+      videoId,
+      videoTitle: video.title as string | null,
+      talentId: (video.talent_id as string | null) ?? null,
+      actorId: user.id,
+      actorName,
+      status: 'in_review',
+    })
     return NextResponse.json({ id: videoId, status: 'in_review', changed: true })
   }
 
@@ -319,6 +333,20 @@ export async function PATCH(request: NextRequest, { params }: { params: { videoI
       updateError: updateError.message,
     })
     return NextResponse.json({ error: 'Failed to update video status' }, { status: 500 })
+  }
+
+  // Talent hears about Changes requested / Approved straight away (bell + email). Awaited and
+  // never throws, so a mail failure cannot fail the status change.
+  if (TALENT_EMAILED_STATUSES.has(newStatus)) {
+    await notifyTalentOfStatusChange({
+      agencyId: video.agency_id as string,
+      videoId,
+      videoTitle: video.title as string | null,
+      talentId: (video.talent_id as string | null) ?? null,
+      actorId: user.id,
+      actorName,
+      status: newStatus as 'changes_requested' | 'approved',
+    })
   }
 
   return NextResponse.json({ id: videoId, status: newStatus })

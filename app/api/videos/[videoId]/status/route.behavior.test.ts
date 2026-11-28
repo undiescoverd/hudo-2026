@@ -36,6 +36,13 @@ let raceLost = false
 let membershipAgency = AGENCY
 let auditFails = false
 let revertFails = false
+// S5-NOTIF-001: who owns the video, their email preference, and whether Resend works.
+const TALENT = '55555555-5555-4555-8555-555555555555'
+let videoTalent: string | null = null // null = the default non-caller talent; 'none' = no talent
+let emailEnabled: boolean | null = true // null = no notification_preferences row
+let resendFails = false
+let agentFullName: string | null = 'Alex Agent' // null = no full_name, so the route falls back to the email
+const talentEmail = 'talent@status-route.test'
 
 let PATCH: (req: NextRequest, ctx: { params: { videoId: string } }) => Promise<Response>
 let GET: (req: NextRequest, ctx: { params: { videoId: string } }) => Promise<Response>
@@ -59,6 +66,14 @@ function installFetch() {
       return Response.json(Array.isArray(body) ? items : items[0])
     }
     calls.push({ method, url, body })
+    if (url.origin === 'https://api.resend.com') {
+      return resendFails
+        ? Response.json(
+            { name: 'application_error', message: 'down', statusCode: 500 },
+            { status: 500 }
+          )
+        : Response.json({ id: 'email-1' })
+    }
     const json = (status: number, b: unknown, headers: Record<string, string> = {}) =>
       new Response(JSON.stringify(b), {
         status,
@@ -80,7 +95,7 @@ function installFetch() {
         role: 'authenticated',
         email: 'agent@status-route.test',
         app_metadata: {},
-        user_metadata: { full_name: 'Alex Agent' },
+        user_metadata: agentFullName === null ? {} : { full_name: agentFullName },
         created_at: new Date().toISOString(),
       })
     }
@@ -90,7 +105,13 @@ function installFetch() {
           id: VIDEO,
           agency_id: AGENCY,
           // A talent caller owns the video, so the 403 comes from canTransition, not access.
-          talent_id: role === 'talent' ? USER : '99999999-9999-4999-8999-999999999999',
+          talent_id:
+            videoTalent === 'none'
+              ? null
+              : role === 'talent'
+                ? USER
+                : (videoTalent ?? '99999999-9999-4999-8999-999999999999'),
+          title: 'Spring <Reel>',
           status: videoStatus,
           active_version_id: activeVersionId,
         },
@@ -125,6 +146,14 @@ function installFetch() {
           : [{ actor_name: auditActor, created_at: '2026-01-01T00:00:00.000Z' }]
       )
     }
+    if (url.pathname === '/rest/v1/notifications' && method === 'POST')
+      return wantsObject ? json(201, { id: 'notif-1' }) : json(201, [{ id: 'notif-1' }])
+    if (url.pathname === '/rest/v1/notifications' && method === 'PATCH')
+      return new Response(null, { status: 204 })
+    if (url.pathname === '/rest/v1/notification_preferences')
+      return rows(emailEnabled === null ? [] : [{ email_enabled: emailEnabled }])
+    if (url.pathname === '/rest/v1/users')
+      return rows([{ email: talentEmail, full_name: 'Tia Talent' }])
     return json(404, { message: `unexpected ${method} ${url.pathname}` })
   }) as typeof fetch
 }
@@ -152,6 +181,8 @@ before(async () => {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'svc-status-route-test'
   process.env.UPSTASH_REDIS_REST_URL = REDIS
   process.env.UPSTASH_REDIS_REST_TOKEN = 'redis-status-route-test'
+  process.env.RESEND_API_KEY = 're_status_route_test'
+  process.env.NEXT_PUBLIC_APP_URL = 'https://app.status-route.test'
   const { AsyncLocalStorage } = await import('node:async_hooks')
   ;(globalThis as { AsyncLocalStorage?: unknown }).AsyncLocalStorage = AsyncLocalStorage
   const { requestAsyncStorage } =
@@ -183,6 +214,149 @@ afterEach(() => {
   auditFails = false
   membershipAgency = AGENCY
   revertFails = false
+  videoTalent = null
+  emailEnabled = true
+  resendFails = false
+  agentFullName = 'Alex Agent'
+})
+
+const bells = () =>
+  calls.filter((c) => c.url.pathname === '/rest/v1/notifications' && c.method === 'POST')
+const emails = () => calls.filter((c) => c.url.origin === 'https://api.resend.com')
+const stamps = () =>
+  calls.filter((c) => c.url.pathname === '/rest/v1/notifications' && c.method === 'PATCH')
+
+describe('PATCH status — talent alerts (S5-NOTIF-001)', () => {
+  it('changes_requested: bell to the talent plus an awaited email, row stamped sent_at', async () => {
+    openCount = 1
+    videoTalent = TALENT
+    const res = await request('PATCH', 'changes_requested')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 1)
+    const row = bells()[0].body as Record<string, unknown>
+    assert.equal(row.recipient_id, TALENT)
+    assert.equal(row.type, 'status_changed')
+    assert.equal(row.video_id, VIDEO)
+    assert.deepEqual(row.payload, {
+      message: 'Changes requested on Spring <Reel>',
+      new_status: 'changes_requested',
+    })
+    assert.equal(emails().length, 1)
+    const mail = emails()[0].body as { to: string[]; subject: string; html: string }
+    assert.deepEqual(mail.to, [talentEmail])
+    assert.equal(mail.subject, 'Changes requested on Spring <Reel>')
+    assert.match(mail.html, /Spring &lt;Reel&gt;/)
+    assert.match(mail.html, /Alex Agent/)
+    assert.match(mail.html, /href="https:\/\/app\.status-route\.test\/videos\//)
+    assert.equal(stamps().length, 1)
+  })
+
+  it('agent with no full name: the email says "Your agent", never their address', async () => {
+    videoTalent = TALENT
+    agentFullName = null
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    const mail = emails()[0].body as { html: string; text?: string }
+    assert.doesNotMatch(JSON.stringify(mail), /agent@status-route\\.test/)
+    assert.match(mail.html, /Your agent approved/)
+  })
+
+  it('approved: bell plus email', async () => {
+    videoTalent = TALENT
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 1)
+    assert.equal(
+      (bells()[0].body as { payload: { message: string } }).payload.message,
+      'Spring <Reel> was approved'
+    )
+    assert.equal(emails().length, 1)
+  })
+
+  it('auto In review: bell only, no email', async () => {
+    videoTalent = TALENT
+    videoStatus = 'pending_review'
+    const res = await request('PATCH', 'in_review', { autoOpen: true })
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 1)
+    assert.equal(
+      (bells()[0].body as { payload: { message: string } }).payload.message,
+      'Your agent is reviewing Spring <Reel>'
+    )
+    assert.equal(emails().length, 0)
+  })
+
+  it('auto In review that is a no-op or lost race sends nothing', async () => {
+    videoTalent = TALENT
+    videoStatus = 'in_review'
+    await request('PATCH', 'in_review', { autoOpen: true })
+    assert.equal(bells().length, 0)
+    videoStatus = 'pending_review'
+    raceLost = true
+    await request('PATCH', 'in_review', { autoOpen: true })
+    assert.equal(bells().length, 0)
+  })
+
+  it('a manual status that is not changes_requested/approved sends nothing', async () => {
+    videoTalent = TALENT
+    videoStatus = 'pending_review'
+    const res = await request('PATCH', 'in_review')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 0)
+    assert.equal(emails().length, 0)
+  })
+
+  it('email preference off: bell still sent, no email', async () => {
+    videoTalent = TALENT
+    emailEnabled = false
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 1)
+    assert.equal(emails().length, 0)
+    assert.equal(stamps().length, 0)
+  })
+
+  it('no preferences row defaults to emailing', async () => {
+    videoTalent = TALENT
+    emailEnabled = null
+    await request('PATCH', 'approved')
+    assert.equal(emails().length, 1)
+  })
+
+  it('email failure: still 200, video updated, bell row kept, not stamped', async () => {
+    videoTalent = TALENT
+    resendFails = true
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { id: VIDEO, status: 'approved' })
+    assert.equal(videoUpdates().length, 1)
+    assert.equal(bells().length, 1)
+    assert.equal(stamps().length, 0)
+  })
+
+  it('no talent on the video: nothing sent', async () => {
+    videoTalent = 'none'
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 0)
+    assert.equal(emails().length, 0)
+  })
+
+  it('the actor is the talent: nothing sent', async () => {
+    videoTalent = USER
+    const res = await request('PATCH', 'approved')
+    assert.equal(res.status, 200)
+    assert.equal(bells().length, 0)
+    assert.equal(emails().length, 0)
+  })
+
+  it('a refused status change sends nothing', async () => {
+    videoTalent = TALENT
+    openCount = 0
+    const res = await request('PATCH', 'changes_requested')
+    assert.equal(res.status, 409)
+    assert.equal(bells().length, 0)
+  })
 })
 
 describe('status route — role gate and rate limit (real handlers)', () => {

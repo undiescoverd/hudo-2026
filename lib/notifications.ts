@@ -6,7 +6,10 @@ import {
   type CommentEntry,
   type VideoGroup,
 } from '@/lib/email-templates/comments-batch'
+import { renderStatusChangeEmail } from '@/lib/email-templates/status-change'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { isEmailLike } from '@/lib/video-status'
+import { isValidUUID } from '@/lib/validation'
 
 /**
  * Inserts one notification row per eligible agency member (excluding the comment author).
@@ -199,6 +202,122 @@ export async function enqueueGuestViewNotification(
   if (insertError) {
     console.error('[notifications:enqueueGuestView] Insert failed:', insertError.message)
     Sentry.captureException(new Error(`guest-view notify: insert failed: ${insertError.message}`))
+  }
+}
+
+export type TalentStatusNotice = 'changes_requested' | 'approved' | 'in_review'
+
+export function talentStatusMessage(status: TalentStatusNotice, title: string): string {
+  switch (status) {
+    case 'changes_requested':
+      return `Changes requested on ${title}`
+    case 'approved':
+      return `${title} was approved`
+    case 'in_review':
+      return `Your agent is reviewing ${title}`
+  }
+}
+
+/**
+ * Tells the video's talent that an agent changed its status (S5-NOTIF-001).
+ * Always a bell row (type 'status_changed', payload.message is the display line).
+ * changes_requested and approved also email straight away (awaited by the caller, since
+ * Vercel freezes the function at response time) unless notification_preferences.email_enabled
+ * is false; in_review (automatic on first open) is bell only. An instantly emailed row is
+ * stamped sent_at; the digest only reads type 'new_comment' and sent_at IS NULL, so it never
+ * re-sends these. Never throws: failures are logged and sent to Sentry; the status stands.
+ */
+export async function notifyTalentOfStatusChange(
+  {
+    agencyId,
+    videoId,
+    videoTitle,
+    talentId,
+    actorId,
+    actorName,
+    status,
+  }: {
+    agencyId: string
+    videoId: string
+    videoTitle?: string | null
+    talentId: string | null
+    actorId: string
+    actorName: string
+    status: TalentStatusNotice
+  },
+  deps?: { admin?: SupabaseClient; emailSender?: typeof defaultSendEmail }
+): Promise<void> {
+  if (!talentId || talentId === actorId) return
+  try {
+    const admin = deps?.admin ?? createAdminClient()
+    const emailSender = deps?.emailSender ?? defaultSendEmail
+    const title = videoTitle?.trim() || 'your video'
+    // The route falls back to the agent's email or id when they have no full name; never
+    // put either in the talent's email.
+    const agentLabel =
+      actorName.trim() && !isEmailLike(actorName) && !isValidUUID(actorName.trim())
+        ? actorName.trim()
+        : 'Your agent'
+
+    const { data: row, error: insertError } = await admin
+      .from('notifications')
+      .insert({
+        agency_id: agencyId,
+        recipient_id: talentId,
+        type: 'status_changed',
+        video_id: videoId,
+        comment_id: null,
+        payload: { message: talentStatusMessage(status, title), new_status: status },
+      })
+      .select('id')
+      .single()
+    if (insertError) {
+      console.error('[notifications:talentStatus] Insert failed:', insertError.message)
+      Sentry.captureException(
+        new Error(`talent status notify: insert failed: ${insertError.message}`)
+      )
+      return
+    }
+    if (status === 'in_review') return
+
+    const [prefRes, userRes] = await Promise.all([
+      admin
+        .from('notification_preferences')
+        .select('email_enabled')
+        .eq('user_id', talentId)
+        .maybeSingle(),
+      admin.from('users').select('email, full_name').eq('id', talentId).maybeSingle(),
+    ])
+    if (prefRes.data?.email_enabled === false) return
+    const email = userRes.data?.email as string | undefined
+    if (!email) return
+
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000'
+    const rendered = renderStatusChangeEmail({
+      recipientName: (userRes.data?.full_name as string) || 'there',
+      videoTitle: title,
+      agentName: agentLabel,
+      status,
+      videoUrl: `${appUrl}/videos/${videoId}`,
+    })
+    await emailSender({
+      to: email,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+    })
+    const { error: stampError } = await admin
+      .from('notifications')
+      .update({ sent_at: new Date().toISOString() })
+      .eq('id', row.id as string)
+    if (stampError) {
+      console.error('[notifications:talentStatus] sent_at stamp failed:', stampError.message)
+    }
+  } catch (err) {
+    // Class label + error name only: provider messages can echo the recipient's address.
+    const errName = err instanceof Error ? err.name : 'UnknownError'
+    console.error(`[notifications:talentStatus] talent status email failed (${errName})`)
+    Sentry.captureException(new Error(`talent status email failed (${errName})`))
   }
 }
 
