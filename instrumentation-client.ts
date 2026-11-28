@@ -16,6 +16,11 @@ function redactGuestUrl(url: string): string {
   return url.replace(/\/api\/guest\/[^/?#]+/, '/api/guest/[redacted]')
 }
 
+/** Redact the `email` query param (PII on /auth/signin?email=...). Inlined like the above. */
+function redactEmailParam(url: string): string {
+  return url.replace(/([?&]email=)[^&#]*/gi, '$1[redacted]')
+}
+
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
   tracesSampleRate: 0.1,
@@ -27,6 +32,15 @@ Sentry.init({
       breadcrumb.data && typeof breadcrumb.data.url === 'string' ? breadcrumb.data.url : null
     if (url && url.includes('/api/guest/')) {
       breadcrumb.data = { ...breadcrumb.data, url: redactGuestUrl(url) }
+    }
+    // Navigation breadcrumbs carry from/to paths
+    if (breadcrumb.data) {
+      const data: Record<string, unknown> = { ...breadcrumb.data }
+      for (const key of ['url', 'from', 'to']) {
+        const v = data[key]
+        if (typeof v === 'string' && /[?&]email=/i.test(v)) data[key] = redactEmailParam(v)
+      }
+      breadcrumb.data = data
     }
     return breadcrumb
   },
@@ -50,10 +64,14 @@ Sentry.init({
       }
     }
 
+    if (event.request?.url) event.request.url = redactEmailParam(event.request.url)
+
     return event
   },
   beforeSendTransaction(event) {
-    return hasConsent() ? event : null
+    if (!hasConsent()) return null
+    if (event.request?.url) event.request.url = redactEmailParam(event.request.url)
+    return event
   },
 })
 

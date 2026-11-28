@@ -44,7 +44,7 @@ Paper step numbers below are approximate, read from the boards. Check the board 
 | F3 | Email verification | Flow 05, steps 09–13, 18 | Partial | — | No | Not checked |
 | F4 | Agency owner sign-up | Flow 05, steps 01–08, 14–16 | Partial | — | Partial (wrong flow wired) | Not checked |
 | F5 | Invite and onboard an agent | Flow 03, sender and accept steps | Mapped | — | Partial | Not checked |
-| F6 | Invite and onboard a talent | Flow 03, invitee and accept steps; Flow 08, T2 → T3 | Drawn | #254 | Partial (accept works for an existing talent; the talent must sign in again after accepting, #254) | Not checked |
+| F6 | Invite and onboard a talent | Flow 03, invitee and accept steps; Flow 08, T2 → T3 | Drawn | #254 | Built (accept signs the new talent straight in and lands on /dashboard; an already-signed-in invitee accepts into their account; a mismatched account is blocked; S5-NAV-005, #254) | Not checked |
 | F7 | First-run onboarding | Flow 03, steps 12–13; Flow 05, steps 15–16; Flow 08, T3 (talent) | Partial | #252, #254, #255 (owner checklist drops its upload step) | Partial | Not checked |
 | F8 | Role dashboards | Flow 01 (dashboards, Needs you strip); Flow 06, step 06; Flow 08, T3 and T6 (talent Dashboard) | Partial | #250, #251, #252 | Partial (every role lands on /dashboard and /talent redirects there, S5-NAV-001; talent overview #252 and header #251 pending) | Not checked |
 | F9 | Talent uploads media | Flow 01, steps 01–04; Flow 06, steps 01–04, 11–12; Flow 08, T4, T4b, T5 | Drawn | #149, #150, #151, #164, #253, #255, #256 | Partial (S5-FLOW-007: part retries, abort on give-up, tab-close warning) | Not checked |

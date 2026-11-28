@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { safeRedirect } from '@/lib/auth-validation'
@@ -25,15 +25,54 @@ function validate(email: string, password: string): FieldError {
   return errors
 }
 
+/** An `email` query param is only used to prefill the field when it looks like an email. */
+export function prefillEmail(raw: string | null): string {
+  const value = raw?.trim() ?? ''
+  return EMAIL_RE.test(value) ? value : ''
+}
+
+/** The current URL without the `email` param (keeps path, `redirect` and anything else). */
+export function urlWithoutEmail(pathname: string, search: string): string {
+  const params = new URLSearchParams(search)
+  params.delete('email')
+  const qs = params.toString()
+  return qs ? `${pathname}?${qs}` : pathname
+}
+
+export function SignInFooter() {
+  return (
+    <div className="space-y-1 text-center text-sm text-muted-foreground">
+      <p>
+        New agency?{' '}
+        <Link href="/auth/register" className="underline underline-offset-4 hover:text-foreground">
+          Create an account
+        </Link>
+      </p>
+      <p>Talent: ask your agent for an invite</p>
+    </div>
+  )
+}
+
 export default function SignInForm() {
   const searchParams = useSearchParams()
   const redirect = safeRedirect(searchParams.get('redirect'))
 
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(() => prefillEmail(searchParams.get('email')))
   const [password, setPassword] = useState('')
   const [fieldErrors, setFieldErrors] = useState<FieldError>({})
   const [serverError, setServerError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+
+  // The email was only needed to prefill the field: keep it out of the address bar,
+  // history and any URL-capturing tooling.
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('email')) return
+    window.history.replaceState(
+      window.history.state,
+      '',
+      urlWithoutEmail(window.location.pathname, window.location.search)
+    )
+  }, [])
 
   function handleForgotPasswordClick() {
     const trimmedEmail = email.trim()
@@ -79,15 +118,6 @@ export default function SignInForm() {
       <div className="space-y-6">
         <div className="space-y-1">
           <h1 className="text-2xl font-semibold">Sign in</h1>
-          <p className="text-sm text-muted-foreground">
-            Don&apos;t have an account?{' '}
-            <Link
-              href="/auth/register"
-              className="underline underline-offset-4 hover:text-foreground"
-            >
-              Create one
-            </Link>
-          </p>
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
@@ -162,6 +192,8 @@ export default function SignInForm() {
             {loading ? 'Signing in...' : 'Sign in'}
           </button>
         </form>
+
+        <SignInFooter />
       </div>
     </AuthSplitLayout>
   )
