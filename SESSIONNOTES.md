@@ -1067,3 +1067,15 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Migrations 0031 and 0032 were applied to dev and staging via `db-push.sh` from a scratch worktree before the PRs merged, and their effects were probed on both.
   - Follow-up: add the link label as the second line of the "Guest watched" notification (Paper design).
 - **Gotcha (if any):** A migration that adds a column the API selects must be applied BEFORE merge, because main deploys straight to staging. #264 carried a merge gate in its PR body for this. Also, `import 'server-only'` throws under `tsx --test`, so don't add it to modules that unit tests import.
+
+## 2026-11-29 — Live smoke of v3 screens; "Unknown" talent fix
+
+- **Task:** live smoke walk of every role across the v3 screens (local `next dev` on :3100 against hudo-staging), then fix what it found.
+- **Models:** planner=opus, executor=opus (one-line fix), review=hudo-security-reviewer
+- **Outcome:** done
+- **Notes:**
+  - Walk passed for owner, admin_agent, agent, talent (desktop + 390px) and guest: sign-in lands on `/dashboard`, playback `readyState` 4, comment thread and input mount, no console errors, bad guest token shows the v3 not-found page.
+  - Bug: the agent dashboard Talent column and "Needs you" cards said "Unknown" for every row. `lib/dashboard.ts` read the `users!videos_talent_id_fkey` embed as an array (`row.users?.[0]`), but PostgREST returns a to-one embed as an object. The unit fixture used an array, so it stayed green.
+  - The admin test login showed "admin" with no Name row. Not a code bug: the header and account page read auth `user_metadata.full_name`, and the ad hoc admin user was created without it. Fixed by setting the metadata.
+  - Added `admin@hudo.test` (admin_agent) to the staging agency by hand. `scripts/seed-staging.mjs` still only seeds owner, agent and talent.
+- **Gotcha (if any):** a to-one PostgREST embed is an object, not an array; mock fixtures must match the real shape. When creating a test user, set `user_metadata.full_name` as well as the `users` row.

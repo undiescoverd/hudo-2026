@@ -44,8 +44,9 @@ type VideoRow = {
   updated_at: string
   talent_id: string
   agency_id: string
-  // PostgREST returns arrays even for to-one joins; we take [0] below
-  users: Array<{ full_name: string }>
+  // PostgREST returns a to-one embed (videos.talent_id -> users) as an object,
+  // not an array. Tolerate both shapes so a client/version change can't blank names.
+  users: { full_name: string | null } | Array<{ full_name: string | null }> | null
   video_versions: Array<{ version_number: number; created_at: string }>
 }
 
@@ -173,7 +174,7 @@ export async function getAgencyVideos({
       created_at: row.created_at,
       updated_at: row.updated_at,
       talent_id: row.talent_id,
-      talent_name: row.users?.[0]?.full_name ?? 'Unknown',
+      talent_name: (Array.isArray(row.users) ? row.users[0] : row.users)?.full_name ?? 'Unknown',
       latest_version: latestVersion,
       comment_count: countMap.get(row.id) ?? 0,
       last_activity: lastActivity,
