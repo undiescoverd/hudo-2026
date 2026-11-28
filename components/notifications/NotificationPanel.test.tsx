@@ -1,0 +1,33 @@
+/**
+ * S5-NOTIF-001: the bell shows the three talent status messages and opens the video.
+ * Run: pnpm exec tsx --test components/notifications/NotificationPanel.test.tsx
+ */
+import assert from 'node:assert/strict'
+import { describe, it } from 'node:test'
+import { notificationTitle } from './NotificationPanel'
+import { notificationHref } from '../../hooks/useNotifications'
+import { talentStatusMessage } from '../../lib/notifications'
+
+describe('NotificationPanel — talent status alerts', () => {
+  const cases = [
+    ['changes_requested', 'Changes requested on Reel'],
+    ['approved', 'Reel was approved'],
+    ['in_review', 'Your agent is reviewing Reel'],
+  ] as const
+
+  for (const [status, text] of cases) {
+    it(`renders "${text}" and opens the video`, () => {
+      const n = {
+        type: 'status_changed' as const,
+        payload: { message: talentStatusMessage(status, 'Reel'), new_status: status },
+        video_id: 'vid-1',
+      }
+      assert.equal(notificationTitle(n), text)
+      assert.equal(notificationHref(n), '/videos/vid-1')
+    })
+  }
+
+  it('an agent upload notice (no payload) keeps the generic label', () => {
+    assert.equal(notificationTitle({ type: 'status_changed', payload: null }), 'Status changed')
+  })
+})

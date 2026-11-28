@@ -36,6 +36,21 @@ function notificationLabel(type: Notification['type']): string {
   }
 }
 
+/**
+ * The headline shown for a row. guest_viewed and status_changed carry their own display line
+ * in payload.message (e.g. "Changes requested on <title>"); an agent's upload notice has no
+ * payload and falls back to the generic label.
+ */
+export function notificationTitle(n: Pick<Notification, 'type' | 'payload'>): string {
+  if (
+    (n.type === 'guest_viewed' || n.type === 'status_changed') &&
+    typeof n.payload?.message === 'string'
+  ) {
+    return n.payload.message
+  }
+  return notificationLabel(n.type)
+}
+
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
@@ -171,12 +186,9 @@ export function NotificationPanel({
                     />
                   )}
                   <div className={!n.read_at ? '' : 'ml-4'}>
-                    <p className="text-sm font-medium text-gray-900">
-                      {n.type === 'guest_viewed' && typeof n.payload?.message === 'string'
-                        ? n.payload.message
-                        : notificationLabel(n.type)}
-                    </p>
+                    <p className="text-sm font-medium text-gray-900">{notificationTitle(n)}</p>
                     {n.type !== 'guest_viewed' &&
+                      n.type !== 'status_changed' &&
                       n.payload &&
                       typeof n.payload === 'object' &&
                       'message' in n.payload && (
