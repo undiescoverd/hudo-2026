@@ -31,6 +31,8 @@ interface State {
   failUpdateUser: boolean
   throwOnMembership: boolean
   updatedAuthUsers: Array<{ id: string; password?: string; email_confirm?: boolean }>
+  /** Email of the signed-in visitor (cookie session), or null when anonymous. */
+  sessionEmail: string | null
 }
 
 let state: State
@@ -53,6 +55,7 @@ function freshState(): State {
     failUpdateUser: false,
     throwOnMembership: false,
     updatedAuthUsers: [],
+    sessionEmail: null,
   }
 }
 
@@ -166,6 +169,9 @@ const savedEnv: Record<string, string | undefined> = {}
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let supabaseJs: any
 let realCreateClient: unknown
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let sessionModule: any
+let realLookup: unknown
 let POST: (req: NextRequest) => Promise<Response>
 
 function call(body: Record<string, unknown>): Promise<Response> {
@@ -206,12 +212,19 @@ describe('POST /api/invitations/accept — retry after failure', () => {
     supabaseJs = createRequire(import.meta.url)('@supabase/supabase-js')
     realCreateClient = supabaseJs.createClient
     supabaseJs.createClient = () => fakeClient
+
+    // Session lookup (lib/invite-session): stand in for the cookie session.
+    sessionModule = createRequire(import.meta.url)('../../../../lib/invite-session')
+    realLookup = sessionModule.sessionDeps.lookup
+    sessionModule.sessionDeps.lookup = async () =>
+      state.sessionEmail ? { id: 'session-user', email: state.sessionEmail } : null
     ;({ POST } = await import('./route'))
   })
 
   after(() => {
     globalThis.fetch = realFetch
     supabaseJs.createClient = realCreateClient
+    sessionModule.sessionDeps.lookup = realLookup
     for (const [k, v] of Object.entries(savedEnv)) {
       if (v === undefined) delete process.env[k]
       else process.env[k] = v
@@ -350,5 +363,42 @@ describe('POST /api/invitations/accept — retry after failure', () => {
     state.invitation.accepted_at = new Date().toISOString()
     const res = await call({ token: TOKEN, password: GOOD_PASSWORD, fullName: 'New User' })
     assert.equal(res.status, 410)
+  })
+
+  describe('signed-in visitor', () => {
+    it('matching email (case-insensitive) accepts into their account without a password', async () => {
+      state.users.push({ id: 'session-user', email: 'new@example.com' })
+      state.sessionEmail = 'New@Example.COM'
+      const res = await call({ token: TOKEN })
+      assert.equal(res.status, 200)
+      assert.deepEqual(await res.json(), { success: true })
+      assert.notEqual(state.invitation.accepted_at, null)
+      assert.equal(state.memberships, 1)
+      assert.equal(state.updatedAuthUsers.length, 0)
+    })
+
+    it('mismatched email is rejected with 403 and the invitation is not consumed', async () => {
+      state.users.push({ id: 'other', email: 'other@example.com' })
+      state.sessionEmail = 'other@example.com'
+      const res = await call({ token: TOKEN, password: GOOD_PASSWORD, fullName: 'New User' })
+      assert.equal(res.status, 403)
+      const body = (await res.json()) as { code?: string }
+      assert.equal(body.code, 'email_mismatch')
+      assert.equal(state.invitation.accepted_at, null)
+      assert.equal(state.memberships, 0)
+      assert.equal(state.users.length, 1, 'no account created')
+
+      // After signing out, the same token still works.
+      state.sessionEmail = null
+      const retry = await call({ token: TOKEN, password: GOOD_PASSWORD, fullName: 'New User' })
+      assert.equal(retry.status, 200)
+    })
+
+    it('an expired token is still 410 for a matching signed-in user', async () => {
+      state.sessionEmail = 'new@example.com'
+      state.invitation.expires_at = new Date(Date.now() - 1000).toISOString()
+      const res = await call({ token: TOKEN })
+      assert.equal(res.status, 410)
+    })
   })
 })
