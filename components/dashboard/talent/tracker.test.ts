@@ -80,8 +80,10 @@ describe('groupTalentVideos', () => {
     )
   })
 
-  it('keeps a draft that has a version with the talent', () => {
-    assert.equal(groupTalentVideos([v({ status: 'draft' })]).needsYou.length, 1)
+  it('puts a draft that has a version under With your agent', () => {
+    const g = groupTalentVideos([v({ status: 'draft' })])
+    assert.equal(g.needsYou.length, 0)
+    assert.equal(g.withAgent.length, 1)
   })
 })
 
@@ -91,7 +93,7 @@ describe('getRowAction', () => {
     assert.deepEqual(a, { kind: 'link', label: 'Upload v4', href: '/upload?videoId=abc' })
   })
 
-  it('has no upload CTA for non-changes statuses, and no "Open to submit" for drafts', () => {
+  it('has no upload CTA for non-changes statuses, and a draft reads like a submitted video', () => {
     for (const status of ['draft', 'pending_review', 'in_review', 'approved'] as const) {
       assert.equal(getRowAction(v({ status })).kind, 'none')
     }

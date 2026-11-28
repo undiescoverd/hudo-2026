@@ -31,9 +31,9 @@ export function getTrackerSteps(status: VideoStatus): TrackerStep[] {
 }
 
 export type TalentGroups = {
-  /** changes_requested (plus any submitted-never draft that has a version). */
+  /** changes_requested. */
   needsYou: TalentVideo[]
-  /** pending_review + in_review. */
+  /** pending_review + in_review (and a draft that has a version). */
   withAgent: TalentVideo[]
   approved: TalentVideo[]
 }
@@ -41,12 +41,12 @@ export type TalentGroups = {
 /**
  * Split into the three overview groups, preserving input order within each.
  * Zero-version drafts are already dropped by getTalentVideos. A draft that does
- * have a version has not reached the agent, so it stays with the talent.
+ * have a version is treated like a submitted video (With your agent).
  */
 export function groupTalentVideos(videos: TalentVideo[]): TalentGroups {
   const groups: TalentGroups = { needsYou: [], withAgent: [], approved: [] }
   for (const v of videos) {
-    if (v.status === 'changes_requested' || v.status === 'draft') groups.needsYou.push(v)
+    if (v.status === 'changes_requested') groups.needsYou.push(v)
     else if (v.status === 'approved') groups.approved.push(v)
     else groups.withAgent.push(v)
   }
@@ -64,7 +64,6 @@ export function getRowReason(video: TalentVideo): { emphasis?: string; text: str
         text: '',
       }
     case 'draft':
-      return { emphasis: 'Not submitted yet', text: '' }
     case 'pending_review':
       return { text: 'Submitted, waiting for your agent' }
     case 'in_review':
@@ -94,11 +93,6 @@ export function getRowAction(video: TalentVideo): RowAction {
   }
   return {
     kind: 'none',
-    label:
-      video.status === 'approved'
-        ? 'Done'
-        : video.status === 'draft'
-          ? 'Draft'
-          : 'Waiting on agent',
+    label: video.status === 'approved' ? 'Done' : 'Waiting on agent',
   }
 }

@@ -127,3 +127,15 @@ describe('TalentDashboard — multi-agency and header count', () => {
     assert.equal(headerCount, 1)
   })
 })
+
+describe('TalentDashboard — draft with a version', () => {
+  it('sits under With your agent and is not counted in Needs you', () => {
+    const html = render([video(1, { status: 'draft' })])
+    assert.equal(count(html, 'needs-you'), 0)
+    assert.equal(count(html, 'with-agent'), 1)
+    assert.ok(html.includes('aria-label="With your agent"'))
+    assert.ok(!html.includes('aria-label="Needs you"'))
+    assert.ok(html.includes('Submitted, waiting for your agent'))
+    assert.ok(!html.includes('Not submitted yet'))
+  })
+})
