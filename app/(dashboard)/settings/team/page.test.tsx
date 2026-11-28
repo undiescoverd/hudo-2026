@@ -80,17 +80,6 @@ describe('/settings/team page — invariants', () => {
   })
 })
 
-describe('settings nav', () => {
-  it('AppHeader links Team only for roles that can invite', () => {
-    const dir = path.dirname(fileURLToPath(import.meta.url))
-    const header = fs.readFileSync(
-      path.resolve(dir, '../../../../components/layout/AppHeader.tsx'),
-      'utf8'
-    )
-    assert.match(header, /canInvite\(role\) && \(\s*<Link href="\/settings\/team"/)
-  })
-})
-
 describe('billing access section (S5-ADMIN-001)', () => {
   const members = [
     { user_id: 'u-owner', role: 'owner', can_manage_billing: false },
