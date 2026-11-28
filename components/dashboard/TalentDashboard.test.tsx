@@ -105,3 +105,25 @@ describe('TalentDashboard — first visit', () => {
     assert.ok(!/\bnotes?\b/i.test(html))
   })
 })
+
+describe('TalentDashboard — multi-agency and header count', () => {
+  const multi = [
+    video(1, { status: 'changes_requested', agency_name: 'Agency A' }),
+    video(2, { status: 'in_review', unread_count: 4, agency_name: 'Agency B' }),
+    video(3, { status: 'approved', unread_count: 2, agency_name: 'Agency B' }),
+  ]
+
+  it('shows the Upload button alongside the tiles for talent in 2+ agencies', () => {
+    const html = render(multi)
+    assert.match(html, /<a[^>]*href="\/upload"[^>]*>Upload<\/a>/)
+    assert.ok(html.includes('data-testid="tile-needs-you"'))
+    assert.ok(html.includes('Agency A') && html.includes('Agency B'))
+  })
+
+  it('the page header count equals the Needs you tile when unread comments sit on other videos', async () => {
+    const { groupTalentVideos } = await import('@/components/dashboard/talent/tracker')
+    const headerCount = groupTalentVideos(multi).needsYou.length
+    assert.equal(headerCount, count(render(multi), 'needs-you'))
+    assert.equal(headerCount, 1)
+  })
+})

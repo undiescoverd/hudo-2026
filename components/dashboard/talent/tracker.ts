@@ -30,11 +30,6 @@ export function getTrackerSteps(status: VideoStatus): TrackerStep[] {
   }))
 }
 
-/** A video needs the talent when changes are requested, it is still a draft, or it has unread comments. */
-export function needsTalent(video: TalentVideo): boolean {
-  return video.status === 'changes_requested' || video.status === 'draft' || video.unread_count > 0
-}
-
 export type TalentGroups = {
   /** changes_requested (plus any submitted-never draft that has a version). */
   needsYou: TalentVideo[]

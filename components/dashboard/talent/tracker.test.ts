@@ -68,6 +68,18 @@ describe('groupTalentVideos', () => {
     )
   })
 
+  it('ignores unread comments: only changes_requested and drafts need the talent', () => {
+    const g = groupTalentVideos([
+      v({ id: 'a', status: 'in_review', unread_count: 3 }),
+      v({ id: 'b', status: 'approved', unread_count: 1 }),
+      v({ id: 'c', status: 'changes_requested' }),
+    ])
+    assert.deepEqual(
+      g.needsYou.map((x) => x.id),
+      ['c']
+    )
+  })
+
   it('keeps a draft that has a version with the talent', () => {
     assert.equal(groupTalentVideos([v({ status: 'draft' })]).needsYou.length, 1)
   })

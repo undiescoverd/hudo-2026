@@ -15,7 +15,7 @@ import { getAgencyVideos } from '@/lib/dashboard'
 import { getTalentVideos } from '@/lib/talent-dashboard'
 import { AgentDashboard } from '@/components/dashboard/AgentDashboard'
 import { TalentDashboard } from '@/components/dashboard/TalentDashboard'
-import { needsTalent } from '@/components/dashboard/talent/tracker'
+import { groupTalentVideos } from '@/components/dashboard/talent/tracker'
 import { DashboardError } from '@/components/dashboard/DashboardError'
 import { OnboardingChecklist } from '@/components/dashboard/OnboardingChecklist'
 import { getOnboardingChecklist } from '@/lib/onboarding-checklist'
@@ -47,7 +47,7 @@ export default async function DashboardPage() {
     }
 
     const total = videos?.length ?? 0
-    const needing = (videos ?? []).filter(needsTalent).length
+    const needing = groupTalentVideos(videos ?? []).needsYou.length
     const subline = `${total} video${total === 1 ? '' : 's'} · ${
       needing ? `${needing} need${needing === 1 ? 's' : ''} you` : 'nothing needs you'
     }`

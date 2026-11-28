@@ -104,7 +104,6 @@ export async function getTalentVideos({
     return { data: [], error: 'Unable to load videos right now.' }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Supabase generic return
   // video_versions is a one-to-many embed (array). A draft with no versions was
   // never uploaded to, so it is hidden (talent uploads always auto-submit).
   const rows = ((videoRows ?? []) as unknown as VideoRow[]).filter(
