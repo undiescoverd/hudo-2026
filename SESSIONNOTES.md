@@ -1099,3 +1099,14 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - The admin test login showed "admin" with no Name row. Not a code bug: the header and account page read auth `user_metadata.full_name`, and the ad hoc admin user was created without it. Fixed by setting the metadata.
   - Added `admin@hudo.test` (admin_agent) to the staging agency by hand. `scripts/seed-staging.mjs` still only seeds owner, agent and talent.
 - **Gotcha (if any):** a to-one PostgREST embed is an object, not an array; mock fixtures must match the real shape. When creating a test user, set `user_metadata.full_name` as well as the `users` row.
+
+## 2026-11-29 — Live comments sometimes missing for the agent (#278)
+
+- **Task:** GH #278 (chore/realtime-catchup). Ian saw talent comments not always reaching the agent during a local walk.
+- **Models:** planner=opus, executor=sonnet, review=sonnet
+- **Outcome:** done (PR pending)
+- **Notes:**
+  - Server and DB were clean: the POST returned 201, the row was stored, `comments` is in `supabase_realtime` on hudo-dev, and RLS lets agents read it. A headless agent page got a service-role insert live in 3 of 3 runs.
+  - Three client gaps: no catch-up after a socket drop or a hidden tab (events in the gap are lost); the first comments GET replaced state and wiped Realtime inserts that landed during it; and `supabase.channel(topic)` hands back a same-topic channel that is still `leaving`, on which `subscribe()` is a no-op.
+  - Fix: `lib/realtime-resync.ts` gives every subscription a unique topic and resyncs on `SUBSCRIBED` (it fires again on every rejoin: `Push.resend` keeps the receive hooks) and on tab visible. Comments merge the server list using a client-side touch sequence, so a stale GET can't undo a newer live update or hide a row that arrived during it, and rows deleted while offline get marked deleted. Notifications refetch; video status refreshes on rejoin and visible, but not on the first subscribe.
+- **Gotcha (if any):** sign-in is limited to 5 tries per 15 min per IP and per email, so scripted Playwright logins lock the shared dev accounts out for you as well. Sign in once and reuse `storageState`.
