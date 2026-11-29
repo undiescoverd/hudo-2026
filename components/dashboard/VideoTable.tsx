@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/table'
 import { Checkbox } from '@/components/ui/checkbox'
 import { StatusBadge } from '@/lib/video-status'
+import { SeenBy } from '@/components/dashboard/NeedsYouStrip'
 import type { AgencyVideoRow } from '@/lib/dashboard'
 
 type Props = {
@@ -131,6 +132,7 @@ export function VideoTable({ videos, selectedIds, onSelectionChange }: Props) {
                       <small className="font-mono text-xs text-faint">
                         v{video.latest_version}
                       </small>
+                      <SeenBy entries={video.seen_by} />
                     </div>
                   </div>
                 </TableCell>

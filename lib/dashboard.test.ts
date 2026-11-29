@@ -25,9 +25,11 @@ type Call = {
  */
 function makeQueryStub(
   videoData: unknown[],
-  commentData: unknown[]
-): { supabase: unknown; calls: Call[] } {
+  commentData: unknown[],
+  seenByResult: { data: unknown; error: { message: string } | null } = { data: [], error: null }
+): { supabase: unknown; calls: Call[]; rpcCalls: Array<{ fn: string; args: unknown }> } {
   const calls: Call[] = []
+  const rpcCalls: Array<{ fn: string; args: unknown }> = []
 
   let callCount = 0
 
@@ -68,9 +70,13 @@ function makeQueryStub(
       const data = callCount === 1 ? videoData : commentData
       return makeChain(table, data)
     },
+    rpc: (fn: string, args: unknown) => {
+      rpcCalls.push({ fn, args })
+      return Promise.resolve(seenByResult)
+    },
   }
 
-  return { supabase, calls }
+  return { supabase, calls, rpcCalls }
 }
 
 // ---------------------------------------------------------------------------
@@ -254,5 +260,71 @@ describe('getAgencyVideos — data transformation', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
     assert.equal(data[0]?.comment_count, 0)
+  })
+})
+
+describe('getAgencyVideos — seen_by (S5-FLOW-009)', async () => {
+  const videoRow = (id: string) => ({
+    id,
+    title: id,
+    status: 'pending_review',
+    thumbnail_r2_key: null,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-05T00:00:00Z',
+    talent_id: 'u1',
+    agency_id: 'ag1',
+    users: { full_name: 'Jane Talent' },
+    video_versions: [{ version_number: 1, created_at: '2026-01-01T00:00:00Z' }],
+  })
+
+  it('asks the seen_by RPC about exactly the fetched videos and attaches the entries', async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const { supabase, rpcCalls } = makeQueryStub([videoRow('v1'), videoRow('v2')], [], {
+      data: [
+        { video_id: 'v1', user_name: 'Sam', seen_at: '2026-01-06T10:00:00Z', is_you: false },
+        { video_id: 'v1', user_name: 'Ian', seen_at: '2026-01-06T11:00:00Z', is_you: true },
+      ],
+      error: null,
+    })
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
+
+    assert.deepEqual(rpcCalls, [{ fn: 'seen_by', args: { p_video_ids: ['v1', 'v2'] } }])
+    assert.deepEqual(
+      data.find((v) => v.id === 'v1')?.seen_by?.map((e) => [e.name, e.is_you]),
+      [
+        ['Ian', true],
+        ['Sam', false],
+      ]
+    )
+    // A video nobody opened is an empty list ("Not seen yet"), not missing data.
+    assert.deepEqual(data.find((v) => v.id === 'v2')?.seen_by, [])
+  })
+
+  it('marks seen_by unavailable (null) when the RPC fails, without failing the dashboard', async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const { supabase } = makeQueryStub([videoRow('v1')], [], {
+      data: null,
+      error: { message: 'rpc down' },
+    })
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await getAgencyVideos({
+      supabase: supabase as any,
+      agency_ids: ['ag1'],
+    })
+    assert.equal(error, null)
+    assert.equal(data.length, 1)
+    assert.equal(data[0]?.seen_by, null)
+  })
+
+  it('does not call the RPC when there are no videos', async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const { supabase, rpcCalls } = makeQueryStub([], [])
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
+    assert.equal(rpcCalls.length, 0)
   })
 })

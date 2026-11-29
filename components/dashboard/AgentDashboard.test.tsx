@@ -62,7 +62,7 @@ describe('AgentDashboard — source invariants', () => {
   })
 
   it('mounts the Needs-you strip above the filters', () => {
-    assert.match(source, /import \{ NeedsYouStrip \}/)
+    assert.match(source, /import \{ NeedsYouStrip, NEEDS_ATTENTION_STATUSES \}/)
     assert.ok(source.indexOf('<NeedsYouStrip') < source.indexOf('<StatusFilter'))
   })
 })
