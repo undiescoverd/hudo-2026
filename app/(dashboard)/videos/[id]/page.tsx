@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { VideoPlayer } from '@/components/player/VideoPlayer'
 import { VideoPlayerProvider } from '@/components/player/VideoPlayerProvider'
@@ -15,8 +14,7 @@ import { useVideoComments } from '@/hooks/useVideoComments'
 import { useMarkVideoSeen } from '@/hooks/useMarkVideoSeen'
 import { createClient } from '@/lib/auth'
 import { isRetryableStatusError, patchVideoStatus, shouldAutoOpen } from '@/lib/video-status'
-import { buttonVariants } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+import { ResubmitBanner, VideoPageBar } from '@/components/video/VideoPageBar'
 
 const STATUS_CONTROL_ROLES = new Set(['owner', 'admin_agent', 'agent'])
 
@@ -217,26 +215,15 @@ export default function VideoPage({ params }: Props) {
           router.refresh() would be a no-op here — pass fetchVersions so live
           video events re-pull the versions list instead. */}
       {agencyId && <VideoStatusLive agencyId={agencyId} onChange={refreshLive} />}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-surface px-5 py-3">
-        <Link href="/videos" className="text-sm text-faint transition-colors hover:text-foreground">
-          ← Back to videos
-        </Link>
-        <div className="flex items-center gap-2">
-          {canUploadNewVersion && (
-            <Link
-              href={`/upload?videoId=${params.id}`}
-              className={cn(
-                buttonVariants({ variant: needsResubmit ? 'primary' : 'ghost' }),
-                'h-[34px]',
-                !needsResubmit && 'ring-1 ring-inset ring-line hover:bg-surface-2'
-              )}
-            >
-              Upload new version
-            </Link>
-          )}
-          <GuestShareButton videoId={params.id} role={role} />
-        </div>
-      </div>
+      <VideoPageBar
+        videoId={params.id}
+        role={role}
+        status={videoRow?.status ?? null}
+        canUploadNewVersion={canUploadNewVersion}
+        needsResubmit={needsResubmit}
+      >
+        <GuestShareButton videoId={params.id} role={role} />
+      </VideoPageBar>
       {canChangeStatus && videoRow && (
         <div className="border-b border-line bg-surface px-5 py-2.5">
           <VideoStatusControl
@@ -247,15 +234,7 @@ export default function VideoPage({ params }: Props) {
           />
         </div>
       )}
-      {needsResubmit && (
-        <div
-          data-testid="resubmit-banner"
-          role="status"
-          className="border-b border-line bg-coral-soft px-5 py-2.5 text-sm font-semibold text-coral-text"
-        >
-          Changes requested. Upload a new version
-        </div>
-      )}
+      {needsResubmit && <ResubmitBanner />}
       <div className="px-5 pt-3">
         <VersionSelector
           videoId={params.id}

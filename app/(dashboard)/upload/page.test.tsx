@@ -32,8 +32,6 @@ describe('UploadPage — new version mode', () => {
       /\.from\('videos'\)\s*\.select\('title, agency_id'\)\s*\.eq\('id', targetVideoId\)/
     )
     assert.match(source, /resolvedAgencyId = video\.agency_id/)
-    assert.match(source, /Upload new version/)
-    assert.match(source, /of “\{targetTitle\}”/)
   })
 
   it('stops with a setup error (not ready) when the target video lookup misses', () => {
@@ -61,11 +59,10 @@ describe('UploadPage — new version mode', () => {
     )
   })
 
-  it('redirects to /videos/<id> on success and skips MetadataForm in version mode', () => {
-    assert.match(
-      source,
-      /if \(targetVideoId\) \{\s*router\.push\(`\/videos\/\$\{targetVideoId\}`\)\s*return\s*\}/
-    )
+  it('shows the Sent screen (no redirect) when a version upload finishes; copy is tested in UploadPageParts', () => {
+    assert.match(source, /setSentVideoId\(targetVideoId\)/)
+    assert.match(source, /if \(sentVideoId\) \{[\s\S]*?<UploadSent/)
+    assert.doesNotMatch(source, /useRouter|router\.push/)
   })
 
   it('keeps the Retry path using the same runUpload', () => {

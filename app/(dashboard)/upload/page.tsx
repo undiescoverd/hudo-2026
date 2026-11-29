@@ -1,7 +1,6 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { UploadZone } from '@/components/upload/UploadZone'
 import { UploadProgress } from '@/components/upload/UploadProgress'
@@ -10,6 +9,7 @@ import { createClient } from '@/lib/auth'
 import { MULTIPART_THRESHOLD_BYTES } from '@/lib/upload-validation'
 import { attachBeforeUnloadGuard, performUpload } from '@/lib/upload-client'
 import { parseTargetVideoId } from '@/lib/new-version-upload'
+import { UploadHeader, UploadSent } from '@/components/upload/UploadPageParts'
 
 async function fetchMembership(): Promise<{ agencyId: string }> {
   const supabase = createClient()
@@ -52,9 +52,12 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
   // Version mode: /upload?videoId=<id> adds a new version to an existing video.
   const targetVideoId = parseTargetVideoId(searchParams?.videoId)
   const [targetTitle, setTargetTitle] = useState<string | null>(null)
-  const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
   const [agencyId, setAgencyId] = useState('')
+  // For the Sent screen ("Sent to <agency>"). Non-fatal: it falls back to "your agent".
+  const [agencyName, setAgencyName] = useState<string | null>(null)
+  // Set once the upload is done (and the title saved or skipped): shows the Sent screen.
+  const [sentVideoId, setSentVideoId] = useState<string | null>(null)
   const [ready, setReady] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
@@ -95,6 +98,12 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
         setTargetTitle((video.title as string | null) ?? null)
       }
       setAgencyId(resolvedAgencyId)
+      const { data: agency } = await createClient()
+        .from('agencies')
+        .select('name')
+        .eq('id', resolvedAgencyId)
+        .maybeSingle()
+      setAgencyName((agency?.name as string | null | undefined) ?? null)
       setReady(true)
     } catch (err) {
       setSetupError(err instanceof Error ? err.message : 'Failed to load agency')
@@ -126,7 +135,8 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
           },
         })
         if (targetVideoId) {
-          router.push(`/videos/${targetVideoId}`)
+          // A new version has no title step: it's sent as soon as the upload finishes.
+          setSentVideoId(targetVideoId)
           return
         }
         setUploadedVideoId(videoId)
@@ -137,7 +147,7 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
         setUploading(false)
       }
     },
-    [agencyId, targetVideoId, router]
+    [agencyId, targetVideoId]
   )
 
   const handleFileSelected = useCallback(
@@ -161,21 +171,21 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
 
   const zoneDisabled = uploading || !ready
 
+  if (sentVideoId) {
+    return (
+      <main className="mx-auto max-w-2xl px-4 py-10">
+        <UploadSent
+          agencyName={agencyName}
+          videoId={sentVideoId}
+          isNewVersion={Boolean(targetVideoId)}
+        />
+      </main>
+    )
+  }
+
   return (
     <main className="mx-auto max-w-2xl px-4 py-10">
-      <div className="mb-6">
-        <h1 className="text-[26px] font-semibold leading-tight tracking-tight text-gray-900">
-          {targetVideoId ? 'Upload new version' : 'Upload video'}
-        </h1>
-        {targetVideoId && targetTitle && (
-          <p className="mt-1 text-sm font-medium text-gray-900">of “{targetTitle}”</p>
-        )}
-        <p className="mt-1 text-sm text-gray-600">
-          {targetVideoId
-            ? 'Drag and drop or select an MP4 or MOV file. Status stays as it is.'
-            : 'Drag and drop or select an MP4 or MOV file'}
-        </p>
-      </div>
+      <UploadHeader isNewVersion={Boolean(targetVideoId)} targetTitle={targetTitle} />
 
       {setupError && (
         <div
@@ -213,8 +223,8 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
               <MetadataForm
                 videoId={uploadedVideoId}
                 defaultTitle={fileNameWithoutExtension(uploadedFileName)}
-                onSaved={(videoId) => router.push(`/videos/${videoId}`)}
-                onSkip={(videoId) => router.push(`/videos/${videoId}`)}
+                onSaved={setSentVideoId}
+                onSkip={setSentVideoId}
               />
             </>
           ) : (

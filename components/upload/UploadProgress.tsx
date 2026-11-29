@@ -100,7 +100,10 @@ export function UploadProgress({
             </div>
           ) : (
             <div className="flex w-full items-center justify-between gap-3">
-              <p className="text-sm text-status-changes-fg">{error}</p>
+              <div>
+                <p className="text-sm font-semibold text-status-changes-fg">Upload failed</p>
+                <p className="mt-0.5 text-sm text-status-changes-fg">{error}</p>
+              </div>
               <Button type="button" variant="outline" size="sm" onClick={onRetry}>
                 Retry
               </Button>
