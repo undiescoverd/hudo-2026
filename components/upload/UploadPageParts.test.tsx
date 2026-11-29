@@ -64,4 +64,46 @@ describe('UploadSent', () => {
   it('never uses "notes" for comments', () => {
     assert.doesNotMatch(render().toLowerCase(), /\bnotes?\b/)
   })
+
+  it('offers "Upload another" on a first upload and calls the reset when clicked', () => {
+    let resets = 0
+    const props = {
+      agencyName: 'Acme Talent',
+      videoId: 'vid-9',
+      isNewVersion: false,
+      onUploadAnother: () => {
+        resets += 1
+      },
+    }
+    assert.match(renderToStaticMarkup(React.createElement(UploadSent, props)), />Upload another</)
+    const clickables = findClickables(UploadSent(props))
+    assert.equal(clickables.length, 1)
+    clickables[0]()
+    assert.equal(resets, 1)
+  })
+
+  it('hides "Upload another" for a new version or when no reset is given', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(UploadSent, {
+        agencyName: null,
+        videoId: 'v',
+        isNewVersion: true,
+        onUploadAnother: () => {},
+      })
+    )
+    assert.doesNotMatch(html, /Upload another/)
+    assert.doesNotMatch(render(), /Upload another/)
+  })
 })
+
+// Walk the element tree a component returns and collect onClick handlers.
+function findClickables(node: unknown, out: Array<() => void> = []): Array<() => void> {
+  if (Array.isArray(node)) {
+    node.forEach((n) => findClickables(n, out))
+  } else if (node && typeof node === 'object' && 'props' in node) {
+    const props = (node as { props: { onClick?: () => void; children?: unknown } }).props
+    if (typeof props.onClick === 'function') out.push(props.onClick)
+    findClickables(props.children, out)
+  }
+  return out
+}

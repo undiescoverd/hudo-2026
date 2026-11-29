@@ -1,7 +1,7 @@
 // React is imported for the tsx test runner's classic JSX transform (renderToStaticMarkup tests).
 import React from 'react'
 import Link from 'next/link'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 export const NEW_VERSION_HINT =
@@ -35,10 +35,13 @@ export function UploadSent({
   agencyName,
   videoId,
   isNewVersion,
+  onUploadAnother,
 }: {
   agencyName: string | null
   videoId: string
   isNewVersion: boolean
+  /** Back to the picker for another video. First uploads only: a version belongs to one video. */
+  onUploadAnother?: () => void
 }) {
   return (
     <div data-testid="upload-sent" role="status" className="space-y-5 py-6 text-center">
@@ -71,6 +74,11 @@ export function UploadSent({
         <Link href={`/videos/${videoId}`} className={cn(buttonVariants({ variant: 'ghost' }))}>
           View video
         </Link>
+        {!isNewVersion && onUploadAnother && (
+          <Button type="button" variant="ghost" onClick={onUploadAnother}>
+            Upload another
+          </Button>
+        )}
       </div>
     </div>
   )

@@ -53,16 +53,29 @@ describe('UploadPage — new version mode', () => {
     assert.doesNotMatch(source, /draftVideoIdRef\.current = undefined/)
     // two reset handlers + the effect that follows URL changes
     assert.equal([...source.matchAll(/draftVideoIdRef\.current = targetVideoId/g)].length, 3)
-    assert.match(
-      source,
-      /useEffect\(\(\) => \{\s*draftVideoIdRef\.current = targetVideoId\s*\}, \[targetVideoId\]\)/
-    )
+    assert.match(source, /useEffect\(\(\) => \{\s*resetFlow\(\)[\s\S]*?\}, \[resetFlow\]\)/)
   })
 
   it('shows the Sent screen (no redirect) when a version upload finishes; copy is tested in UploadPageParts', () => {
     assert.match(source, /setSentVideoId\(targetVideoId\)/)
     assert.match(source, /if \(sentVideoId\) \{[\s\S]*?<UploadSent/)
     assert.doesNotMatch(source, /useRouter|router\.push/)
+  })
+
+  it('resetFlow clears the Sent screen, file, upload state and draft id; Sent offers it', () => {
+    const m = source.match(
+      /const resetFlow = useCallback\(\(\) => \{([\s\S]*?)\}, \[targetVideoId\]\)/
+    )
+    assert.ok(m, 'resetFlow must depend on targetVideoId')
+    for (const call of [
+      'setSentVideoId(null)',
+      'setFile(null)',
+      'setUploadedVideoId(null)',
+      'draftVideoIdRef.current = targetVideoId',
+    ]) {
+      assert.ok(m![1].includes(call), `resetFlow must ${call}`)
+    }
+    assert.match(source, /<UploadSent[\s\S]*?onUploadAnother=\{resetFlow\}/)
   })
 
   it('keeps the Retry path using the same runUpload', () => {

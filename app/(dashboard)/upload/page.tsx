@@ -69,11 +69,23 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
   // The draft video created by the first presign. Retries reuse it so a failed
   // upload never leaves a new empty draft behind per attempt.
   const draftVideoIdRef = useRef<string | undefined>(targetVideoId)
-  // Next may reuse this component across /upload?videoId=A → B (or → /upload),
-  // so keep the ref in step with the URL rather than only the first mount.
-  useEffect(() => {
+  // Back to a clean picker: used when the URL changes and by "Upload another".
+  const resetFlow = useCallback(() => {
+    setSentVideoId(null)
+    setFile(null)
+    setUploadedVideoId(null)
+    setUploadedFileName('')
+    setError(null)
+    setProgress(0)
     draftVideoIdRef.current = targetVideoId
   }, [targetVideoId])
+  // Next may reuse this component across /upload?videoId=A → B (or → /upload), so start
+  // clean whenever the target changes, not only on first mount. A link to the very same
+  // URL changes nothing, hence the "Upload another" button on the Sent screen.
+  useEffect(() => {
+    resetFlow()
+    setTargetTitle(null)
+  }, [resetFlow])
 
   const loadContext = useCallback(async () => {
     setSetupError(null)
@@ -178,6 +190,7 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
           agencyName={agencyName}
           videoId={sentVideoId}
           isNewVersion={Boolean(targetVideoId)}
+          onUploadAnother={resetFlow}
         />
       </main>
     )
