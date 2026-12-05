@@ -1,7 +1,8 @@
 /**
  * Guest layout — minimal shell for /guest/[token].
  *
- * Nests inside app/layout.tsx (which wraps in <Providers> + <CookieConsentBanner>).
+ * Nests inside app/layout.tsx (which wraps in <Providers> and renders the one <CookieConsentBanner>
+ * as the first element, in flow).
  * Those components are safe in a private window:
  *   - <Providers> only calls initPostHog() when hasConsent() is true; no consent
  *     cookie exists in a private window → PostHog never initialises.
