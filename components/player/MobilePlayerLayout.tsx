@@ -16,9 +16,7 @@ export function MobilePlayerLayout({ player, panel, input }: MobilePlayerLayoutP
           {panel}
         </div>
       )}
-      {input && (
-        <div className="sticky bottom-[var(--consent-banner-h,0px)] md:hidden">{input}</div>
-      )}
+      {input && <div className="sticky bottom-0 md:hidden">{input}</div>}
     </div>
   )
 }
