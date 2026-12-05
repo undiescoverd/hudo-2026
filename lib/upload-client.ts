@@ -263,11 +263,18 @@ export async function requestPresign(
     throw err
   }
 
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
-    throw new Error(presignErrorMessage(res.status, body, res.headers.get('Retry-After')))
+  // An abort can also land while the body is read (after headers arrived): map it to a cancel.
+  try {
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string }
+      throwIfAborted(signal)
+      throw new Error(presignErrorMessage(res.status, body, res.headers.get('Retry-After')))
+    }
+    return (await res.json()) as PresignResponse
+  } catch (err) {
+    throwIfAborted(signal)
+    throw err
   }
-  return (await res.json()) as PresignResponse
 }
 
 /** Default single-PUT transport: XHR so we get upload progress events. */
@@ -447,16 +454,22 @@ async function uploadMultipart(
           }),
           signal,
         })
-        if (!urlRes.ok) {
-          const message = await readError(urlRes, `Failed to get part URL: ${urlRes.status}`)
-          // 429 is a rate limit: retrying immediately would only burn more of it.
-          if (urlRes.status === 429) throw new Error(message)
-          throw new UploadHttpError(message, urlRes.status)
+        try {
+          if (!urlRes.ok) {
+            const message = await readError(urlRes, `Failed to get part URL: ${urlRes.status}`)
+            // 429 is a rate limit: retrying immediately would only burn more of it.
+            if (urlRes.status === 429) throw new Error(message)
+            throw new UploadHttpError(message, urlRes.status)
+          }
+          const urlBody = (await urlRes.json()) as { partUrls?: { url: string }[] }
+          const partUrl = urlBody.partUrls?.[0]
+          if (!partUrl) throw new Error('Failed to get part URL: empty response')
+          return partUrl.url
+        } catch (err) {
+          // An abort while the body is read must be a cancel, not a retryable failure.
+          throwIfAborted(signal)
+          throw err
         }
-        const urlBody = (await urlRes.json()) as { partUrls?: { url: string }[] }
-        const partUrl = urlBody.partUrls?.[0]
-        if (!partUrl) throw new Error('Failed to get part URL: empty response')
-        return partUrl.url
       }, retry)
     }
 

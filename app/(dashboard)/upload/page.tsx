@@ -162,7 +162,8 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
           },
           videoId: draftVideoIdRef.current,
           onVideoId: (id) => {
-            draftVideoIdRef.current = id
+            // A stale (cancelled/superseded) run must not leak its draft id into a newer upload.
+            if (run.isCurrent()) draftVideoIdRef.current = id
           },
         })
         if (!run.isCurrent()) return

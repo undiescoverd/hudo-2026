@@ -191,7 +191,7 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
 
   const { data: video, error: videoError } = await admin
     .from('videos')
-    .select('id, agency_id, thumbnail_r2_key')
+    .select('id, agency_id, talent_id, thumbnail_r2_key')
     .eq('id', videoId)
     .single()
 
@@ -201,6 +201,11 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
 
   const membership = await requireMembership(admin, user.id, video.agency_id)
   if (membership instanceof NextResponse) return membership
+
+  // Talent can only see their own videos' thumbnails (same rule as playback-url).
+  if (membership.role === 'talent' && video.talent_id !== user.id) {
+    return NextResponse.json({ error: 'Access denied' }, { status: 403 })
+  }
 
   if (!video.thumbnail_r2_key) {
     return NextResponse.json({ error: 'No thumbnail' }, { status: 404 })

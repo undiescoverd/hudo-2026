@@ -27,6 +27,8 @@ let signedIn = true
 let thumbnailKey: string | null = KEY
 let videoExists = true
 let isMember = true
+let role = 'talent'
+let ownerId = USER
 let redisCount = 1
 let redisLimits: number[] = []
 
@@ -76,12 +78,12 @@ function installFetch() {
     if (url.pathname === '/rest/v1/videos') {
       return rows(
         videoExists
-          ? [{ id: VIDEO, agency_id: AGENCY, thumbnail_r2_key: thumbnailKey, talent_id: USER }]
+          ? [{ id: VIDEO, agency_id: AGENCY, thumbnail_r2_key: thumbnailKey, talent_id: ownerId }]
           : []
       )
     }
     if (url.pathname === '/rest/v1/memberships') {
-      return rows(isMember ? [{ role: 'talent' }] : [])
+      return rows(isMember ? [{ role }] : [])
     }
     return json(404, { message: `unexpected ${url.pathname}` })
   }) as typeof fetch
@@ -132,6 +134,8 @@ afterEach(() => {
   thumbnailKey = KEY
   videoExists = true
   isMember = true
+  role = 'talent'
+  ownerId = USER
   redisCount = 1
   redisLimits = []
 })
@@ -147,6 +151,25 @@ describe('GET /api/videos/:videoId/thumbnail', () => {
     assert.equal(location.pathname, `/${KEY}`)
     assert.ok(location.searchParams.get('X-Amz-Signature'), 'URL is signed')
     assert.equal(location.searchParams.get('X-Amz-Expires'), '900')
+  })
+
+  it("403s a talent reading another talent's thumbnail, with no redirect", async () => {
+    ownerId = '99999999-9999-4999-8999-999999999999'
+    const res = await get()
+    assert.equal(res.status, 403)
+    assert.equal(res.headers.get('location'), null)
+  })
+
+  it('lets a talent read their own thumbnail (302)', async () => {
+    const res = await get()
+    assert.equal(res.status, 302)
+  })
+
+  it("still lets an agent in the agency read any talent's thumbnail (302)", async () => {
+    role = 'agent'
+    ownerId = '99999999-9999-4999-8999-999999999999'
+    const res = await get()
+    assert.equal(res.status, 302)
   })
 
   it('404s when the video has no thumbnail', async () => {
