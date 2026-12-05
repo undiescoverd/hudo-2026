@@ -34,7 +34,7 @@ describe('video page v3 design', () => {
   })
 
   it('upload new version is a ghost button, coral only when the talent must resubmit', () => {
-    const src = read('app/(dashboard)/videos/[id]/page.tsx')
+    const src = read('components/video/VideoPageBar.tsx')
     assert.match(
       src,
       /buttonVariants\(\{ variant: needsResubmit \? 'primary' : 'ghost' \}\)[\s\S]*Upload new version/

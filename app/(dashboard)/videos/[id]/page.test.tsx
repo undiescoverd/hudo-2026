@@ -121,10 +121,7 @@ describe('VideoPage — source invariants', () => {
       source,
       /const canUploadNewVersion = role === 'talent' && userId !== null && videoRow\?\.talentId === userId/
     )
-    assert.match(
-      source,
-      /\{canUploadNewVersion && \(\s*<Link\s+href=\{`\/upload\?videoId=\$\{params\.id\}`\}[\s\S]*?>\s*Upload new version\s*<\/Link>/
-    )
+    assert.match(source, /<VideoPageBar[\s\S]*?canUploadNewVersion=\{canUploadNewVersion\}/)
     // The old agencyId gate also admitted every non-talent member.
     assert.doesNotMatch(source, /\{agencyId && \(\s*<Link/)
   })
@@ -192,15 +189,9 @@ describe('VideoPage — talent resubmit prompt (S4-REVIEW-003)', () => {
     assert.match(m![1], /videoRow\.talentId === userId/)
   })
 
-  it('renders the exact banner copy only when needsResubmit', () => {
-    assert.match(
-      source,
-      /\{needsResubmit && \([\s\S]*?Changes requested\. Upload a new version[\s\S]*?\)\}/
-    )
-  })
-
-  it('makes Upload new version primary (coral) on that state and ghost otherwise', () => {
-    assert.match(source, /variant: needsResubmit \? 'primary' : 'ghost'/)
+  it('renders the banner only when needsResubmit and passes it to the bar (rendering is tested in VideoPageBar.test)', () => {
+    assert.match(source, /\{needsResubmit && <ResubmitBanner \/>\}/)
+    assert.match(source, /<VideoPageBar[\s\S]*?needsResubmit=\{needsResubmit\}/)
   })
 
   it('refreshes the status on live video events', () => {
