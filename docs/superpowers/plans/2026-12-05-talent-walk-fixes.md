@@ -237,6 +237,21 @@ The POST route is already fine: talent owner allowed, 20 per hour per user, jpeg
 - [ ] **Step 4:** Run the full checks, then commit. Security review is required: it touches a `.husky` hook and `next.config.js`.
 - [ ] **Step 5 (orchestrator):** merge PR #279. Re-run the spec against a Preview URL.
 
+### Task 7: The cookie banner must never cover the page's controls (PR `chore/consent-banner-no-overlap`)
+
+**Found 2026-12-05:** `components/cookie-consent-banner.tsx` is `fixed bottom-0 left-0 right-0 z-50`. It renders from `app/layout.tsx` and `app/guest/[token]/layout.tsx` and sits over the sticky comment composer. With consent unanswered (any fresh profile), `elementFromPoint` at the centre of **Post** hits the banner at 1440×780 and 1512×860, and hits the banner's **Accept** button at 1280×720 and 390×844. At 390×844 the **Reply** submit is covered by Accept too. So clicking Post either does nothing or accepts cookies without the user meaning to (a consent problem). This is a second likely cause of finding 12.
+
+**Acceptance:**
+- With the banner visible, at 1440×780, 1512×860, 1280×720 and 390×844, `elementFromPoint` at the centre of each control hits that control itself, never the banner. Controls checked: the video page's Post, the Reply submit, the play button, and the authed upload page's main button. Also the guest page's player controls.
+- The banner stays visible and fully keyboard-reachable until answered. Accept and Decline behave exactly as today. PostHog and Sentry consent gating are unchanged.
+- No layout jump once answered: the reserved space goes away with the banner.
+
+**Approach (builder decides the mechanics, within this):** the page must reserve the banner's space instead of sitting under it. For example, the banner measures its height (ResizeObserver) into a CSS variable `--consent-banner-h` on `<html>`, and full-height layouts (`h-screen`, `100dvh`, sticky bottoms) subtract it. Find every full-height container under `app/` and `components/`. Keep the change minimal.
+
+**Tests:**
+- A render or unit test that the variable is set while the banner is visible and cleared when answered.
+- A live Playwright check, the `/tmp/cmt-repro/banner.mjs` approach, at all four viewports, before and after. Don't sign in: reuse a saved storageState, or check public pages plus `/guest/[token]` with a seeded token. Security review required (consent surface).
+
 ---
 
 ## Execution order
