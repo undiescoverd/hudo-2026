@@ -12,13 +12,21 @@ let isPublicPath: Mw['isPublicPath']
 let requiredRolesFor: Mw['requiredRolesFor']
 let isForbidden: Mw['isForbidden']
 let uploadRedirectFor: Mw['uploadRedirectFor']
+let pageRedirectFor: Mw['pageRedirectFor']
 let middleware: Mw['middleware']
 let matcher: RegExp
 
 // Dynamic import so the env vars above are set before the module-level check runs.
 before(async () => {
-  ;({ config, isPublicPath, requiredRolesFor, isForbidden, uploadRedirectFor, middleware } =
-    await import('./middleware'))
+  ;({
+    config,
+    isPublicPath,
+    requiredRolesFor,
+    isForbidden,
+    uploadRedirectFor,
+    pageRedirectFor,
+    middleware,
+  } = await import('./middleware'))
   // Approximation of Next's compiled matcher (it also allows an optional
   // /_next/data/<build> prefix, .json suffix and trailing slash). Verified to
   // agree with getMiddlewareMatchers() on every path tested below.
@@ -261,4 +269,91 @@ test('middleware: /upload fails closed to /dashboard when the memberships query 
 test('middleware: /admin still returns 403 for a non-admin (gate untouched)', async () => {
   const res = await signedInMiddleware('/admin', [{ role: 'talent' }])
   assert.equal(res.status, 403)
+})
+
+test('pageRedirectFor: /videos list is agent-only, /videos/<id> stays open', () => {
+  assert.equal(pageRedirectFor('/videos', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/videos', []), '/dashboard')
+  assert.equal(pageRedirectFor('/videos', ['bogus']), '/dashboard')
+  assert.equal(pageRedirectFor('/videos', ['talent', 'agent']), null)
+  for (const r of ['owner', 'admin_agent', 'agent']) {
+    assert.equal(pageRedirectFor('/videos', [r]), null, r)
+  }
+  assert.equal(pageRedirectFor('/videos/abc', ['talent']), null)
+  assert.equal(pageRedirectFor('/videos/abc', []), null)
+})
+
+test('pageRedirectFor: /settings/team is agent-only', () => {
+  assert.equal(pageRedirectFor('/settings/team', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/team', []), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/team', ['owner']), null)
+  assert.equal(pageRedirectFor('/settings/team', ['talent', 'agent']), null)
+  assert.equal(pageRedirectFor('/settings/team/x', ['talent']), '/dashboard')
+})
+
+test('pageRedirectFor: /settings/billing is owner and admin_agent only', () => {
+  assert.equal(pageRedirectFor('/settings/billing', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/billing', ['agent']), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/billing', []), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/billing', ['admin_agent']), null)
+  assert.equal(pageRedirectFor('/settings/billing', ['owner']), null)
+  assert.equal(pageRedirectFor('/settings/billingx', ['talent']), null)
+})
+
+test('pageRedirectFor: /talent always redirects, other paths untouched', () => {
+  assert.equal(pageRedirectFor('/talent', ['owner']), '/dashboard')
+  assert.equal(pageRedirectFor('/talent', []), '/dashboard')
+  assert.equal(pageRedirectFor('/dashboard', []), null)
+  assert.equal(pageRedirectFor('/settings/notifications', ['talent']), null)
+})
+
+test('middleware: gated pages 307 to /dashboard for the wrong role', async () => {
+  for (const [path, memberships] of [
+    ['/videos', [{ role: 'talent' }]],
+    ['/settings/team', [{ role: 'talent' }]],
+    ['/settings/billing', [{ role: 'talent' }]],
+    ['/settings/billing', [{ role: 'agent' }]],
+    ['/videos', []],
+  ] as const) {
+    const res = await signedInMiddleware(path, [...memberships])
+    assert.equal(res.status, 307, path)
+    assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard', path)
+  }
+})
+
+test('middleware: /talent 307s to /dashboard without querying memberships', async () => {
+  // 'error' would make a memberships query fail closed; the redirect target is the same,
+  // so assert via a user with no talent role too.
+  for (const memberships of [[{ role: 'owner' }], []] as const) {
+    const res = await signedInMiddleware('/talent', [...memberships])
+    assert.equal(res.status, 307)
+    assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard')
+  }
+})
+
+test('middleware: gated pages pass for allowed roles, including mixed-role users', async () => {
+  for (const [path, memberships] of [
+    ['/videos', [{ role: 'agent' }]],
+    ['/videos', [{ role: 'talent' }, { role: 'agent' }]],
+    ['/videos/abc', [{ role: 'talent' }]],
+    ['/settings/team', [{ role: 'talent' }, { role: 'owner' }]],
+    ['/settings/billing', [{ role: 'admin_agent' }]],
+    ['/settings/billing', [{ role: 'talent' }, { role: 'owner' }]],
+    ['/settings/notifications', [{ role: 'talent' }]],
+  ] as const) {
+    const res = await signedInMiddleware(path, [...memberships])
+    assert.equal(res.status, 200, path)
+    assert.equal(res.headers.get('location'), null, path)
+  }
+})
+
+test('middleware: gated pages fail closed when the memberships query errors', async () => {
+  for (const path of ['/videos', '/settings/team', '/settings/billing']) {
+    const res = await signedInMiddleware(path, 'error')
+    assert.equal(res.status, 307, path)
+    assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard', path)
+  }
+  // /videos/<id> is not gated, so it must not trigger a memberships query failure redirect.
+  const open = await signedInMiddleware('/videos/abc', 'error')
+  assert.equal(open.status, 200)
 })

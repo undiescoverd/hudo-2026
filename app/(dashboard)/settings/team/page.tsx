@@ -38,7 +38,7 @@ export default async function TeamSettingsPage() {
     .order('created_at', { ascending: true })
 
   const membership = (memberships ?? []).find((m) => canInvite(m.role))
-  if (!membership) redirect('/videos')
+  if (!membership) redirect('/dashboard')
 
   const { data: rows, error } = await supabase
     .from('invitations')

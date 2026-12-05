@@ -38,8 +38,8 @@ const AGENT_ROLES = new Set(['owner', 'admin_agent', 'agent'])
 
 // Explicit role sets rather than lib/auth roleAtLeast(): an unknown role string
 // has indexOf -1 there, which would pass the check (fail open).
-// /talent is not gated: it is now a bare redirect to /dashboard (#249), so a
-// user with no memberships must reach the redirect, not a 403.
+// /talent is not role-gated here: it is a bare redirect to /dashboard (#249),
+// handled by pageRedirectFor, so a user with no memberships gets the redirect, not a 403.
 const GATED_PREFIXES: Array<[string, Set<string>]> = [
   ['/admin', ADMIN_ROLES],
   ['/agent', AGENT_ROLES],
@@ -86,6 +86,34 @@ export function uploadRedirectFor(pathname: string, roles: string[]): string | n
 }
 
 /**
+ * Page-level gates that redirect the wrong role to /dashboard with a real 307, before
+ * any HTML streams. Without this, the (dashboard) loading.tsx Suspense boundary flushes
+ * a 200 shell first and the page's own redirect() arrives client-side. Explicit role
+ * sets, never roleAtLeast (fails open on unknown roles). The gate passes when ANY
+ * membership holds an allowed role, so a mixed-role user keeps access.
+ * - /videos (the list only; /videos/<id> stays open to talent): owner, admin_agent, agent
+ * - /settings/team: owner, admin_agent, agent (the roles that can invite)
+ * - /settings/billing: owner, admin_agent (the page still checks can_manage_billing)
+ * - /talent: a bare redirect for everyone (#249)
+ * Returns '/dashboard' when the user must leave, otherwise null. A user with no
+ * memberships is redirected from the role-gated pages.
+ */
+export function pageRedirectFor(pathname: string, roles: string[]): string | null {
+  if (hasPrefix(pathname, '/talent')) return '/dashboard'
+  const allowed = pageRolesFor(pathname)
+  if (allowed === null) return null
+  return roles.some((role) => allowed.has(role)) ? null : '/dashboard'
+}
+
+/** Roles allowed on a role-gated page path, or null when the path is not page-gated. */
+function pageRolesFor(pathname: string): Set<string> | null {
+  if (pathname === '/videos') return AGENT_ROLES
+  if (hasPrefix(pathname, '/settings/team')) return AGENT_ROLES
+  if (hasPrefix(pathname, '/settings/billing')) return ADMIN_ROLES
+  return null
+}
+
+/**
  * Next.js middleware for route protection (static files and /api are excluded
  * by the matcher below; API routes do their own auth).
  *
@@ -98,8 +126,10 @@ export function uploadRedirectFor(pathname: string, roles: string[]): string | n
  *   memberships table. Returns 403 for insufficient role.
  * - /upload is talent-only: anyone without a talent membership is redirected
  *   to /dashboard (307), fail-closed on a memberships error.
+ * - /videos (list), /settings/team, /settings/billing and /talent redirect the wrong
+ *   role to /dashboard (307); see pageRedirectFor.
  * - Fails closed: a getUser failure redirects to sign-in, a memberships failure
- *   returns 403.
+ *   returns 403 (/admin, /agent) or redirects to /dashboard (/upload, page gates).
  */
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl
@@ -161,14 +191,19 @@ export async function middleware(request: NextRequest) {
     return toSignIn(pathname + search)
   }
 
+  const toDashboard = () => {
+    const dashboardUrl = request.nextUrl.clone()
+    dashboardUrl.pathname = '/dashboard'
+    dashboardUrl.search = ''
+    return withSessionCookies(NextResponse.redirect(dashboardUrl))
+  }
+
+  // /talent redirects everyone, so it needs no memberships query.
+  if (hasPrefix(pathname, '/talent')) return toDashboard()
+
   const isUploadPath = hasPrefix(pathname, '/upload')
-  if (requiredRolesFor(pathname) !== null || isUploadPath) {
-    const toDashboard = () => {
-      const dashboardUrl = request.nextUrl.clone()
-      dashboardUrl.pathname = '/dashboard'
-      dashboardUrl.search = ''
-      return withSessionCookies(NextResponse.redirect(dashboardUrl))
-    }
+  const isPageGated = pageRolesFor(pathname) !== null
+  if (requiredRolesFor(pathname) !== null || isUploadPath || isPageGated) {
     try {
       const { data, error } = await supabase
         .from('memberships')
@@ -180,12 +215,15 @@ export async function middleware(request: NextRequest) {
       if (uploadRedirectFor(pathname, roles) !== null) {
         return toDashboard()
       }
+      if (pageRedirectFor(pathname, roles) !== null) {
+        return toDashboard()
+      }
       if (isForbidden(pathname, roles)) {
         return forbidden()
       }
     } catch (err) {
       console.error('[middleware] memberships query failed:', errMessage(err))
-      return isUploadPath ? toDashboard() : forbidden()
+      return isUploadPath || isPageGated ? toDashboard() : forbidden()
     }
   }
 

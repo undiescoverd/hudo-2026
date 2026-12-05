@@ -17,17 +17,6 @@ import { createAdminClient } from '@/lib/supabase-admin'
 import { canChangePlan, pickBillingMembership } from '@/lib/billing-access'
 
 export default async function BillingSettingsPage() {
-  if (!isBillingEnabled()) {
-    return (
-      <div>
-        <div className="mb-6">
-          <h1 className="text-2xl font-semibold">Billing</h1>
-        </div>
-        <p className="text-sm text-muted-foreground">Billing is not available yet.</p>
-      </div>
-    )
-  }
-
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
@@ -62,8 +51,21 @@ export default async function BillingSettingsPage() {
 
   const billingMembership = pickBillingMembership(candidateRows ?? [])
 
+  // Role check before the flag check, so a talent or agent never sees the flag-off
+  // placeholder. Middleware gates this path first; this is defence in depth.
   if (!billingMembership) {
-    redirect('/settings/notifications')
+    redirect('/dashboard')
+  }
+
+  if (!isBillingEnabled()) {
+    return (
+      <div>
+        <div className="mb-6">
+          <h1 className="text-2xl font-semibold">Billing</h1>
+        </div>
+        <p className="text-sm text-muted-foreground">Billing is not available yet.</p>
+      </div>
+    )
   }
 
   const agencyId = billingMembership.agency_id

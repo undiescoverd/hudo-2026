@@ -70,7 +70,7 @@ describe('/settings/team page — invariants', () => {
 
   it('denies roles that cannot invite and scopes the query to the membership agency', () => {
     assert.match(source, /canInvite\(m\.role\)/)
-    assert.match(source, /redirect\('\/videos'\)/)
+    assert.match(source, /redirect\('\/dashboard'\)/)
     assert.match(source, /\.eq\('agency_id', membership\.agency_id\)/)
     assert.match(source, /\.is\('accepted_at', null\)/)
   })
