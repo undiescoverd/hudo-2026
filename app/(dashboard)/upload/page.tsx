@@ -7,7 +7,13 @@ import { UploadProgress } from '@/components/upload/UploadProgress'
 import { MetadataForm } from '@/components/upload/MetadataForm'
 import { createClient } from '@/lib/auth'
 import { MULTIPART_THRESHOLD_BYTES } from '@/lib/upload-validation'
-import { attachBeforeUnloadGuard, performUpload } from '@/lib/upload-client'
+import {
+  UploadCancelledError,
+  attachBeforeUnloadGuard,
+  createUploadRunGuard,
+  performUpload,
+} from '@/lib/upload-client'
+import { captureAndUploadThumbnail } from '@/lib/upload-thumbnail'
 import { parseTargetVideoId } from '@/lib/new-version-upload'
 import { UploadHeader, UploadSent } from '@/components/upload/UploadPageParts'
 
@@ -69,6 +75,9 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
   // The draft video created by the first presign. Retries reuse it so a failed
   // upload never leaves a new empty draft behind per attempt.
   const draftVideoIdRef = useRef<string | undefined>(targetVideoId)
+  // The one active upload run. Cancel, unmount and a quick second upload all go through it, so a
+  // stale run's catch/finally never touches state that now belongs to a newer run.
+  const runGuardRef = useRef(createUploadRunGuard())
   // Back to a clean picker: used when the URL changes and by "Upload another".
   const resetFlow = useCallback(() => {
     setSentVideoId(null)
@@ -132,20 +141,34 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
     return attachBeforeUnloadGuard(window)
   }, [uploading])
 
+  // SPA navigation away mid-upload doesn't fire beforeunload: abort the transfer on unmount.
+  useEffect(() => {
+    const guard = runGuardRef.current
+    return () => guard.cancel()
+  }, [])
+
   const runUpload = useCallback(
     async (f: File) => {
+      const run = runGuardRef.current.begin()
       setUploading(true)
       setError(null)
       setProgress(0)
       try {
         const videoId = await performUpload(f, {
           agencyId,
-          onProgress: setProgress,
+          signal: run.signal,
+          onProgress: (p) => {
+            if (run.isCurrent()) setProgress(p)
+          },
           videoId: draftVideoIdRef.current,
           onVideoId: (id) => {
             draftVideoIdRef.current = id
           },
         })
+        if (!run.isCurrent()) return
+        // Best-effort thumbnail from the local file. Deliberately not awaited: it must never
+        // delay the metadata form or the Sent screen, and it never throws.
+        void captureAndUploadThumbnail(f, videoId)
         if (targetVideoId) {
           // A new version has no title step: it's sent as soon as the upload finishes.
           setSentVideoId(targetVideoId)
@@ -154,9 +177,11 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
         setUploadedVideoId(videoId)
         setUploadedFileName(f.name)
       } catch (err) {
+        // A cancelled or superseded run is not a failure and must not touch state.
+        if (err instanceof UploadCancelledError || !run.isCurrent()) return
         setError(err instanceof Error ? err.message : 'Upload failed')
       } finally {
-        setUploading(false)
+        if (run.isCurrent()) setUploading(false)
       }
     },
     [agencyId, targetVideoId]
@@ -180,6 +205,14 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
     if (!file) return
     await runUpload(file)
   }, [file, runUpload])
+
+  // Back to the picker. The draft row from presign stays: it has no versions, so every list
+  // hides it, and the daily purge removes it.
+  const handleCancel = useCallback(() => {
+    runGuardRef.current.cancel()
+    setUploading(false)
+    resetFlow()
+  }, [resetFlow])
 
   const zoneDisabled = uploading || !ready
 
@@ -228,6 +261,7 @@ export default function UploadPage({ searchParams }: UploadPageProps) {
             isMultipart={isMultipart}
             error={error}
             onRetry={handleRetry}
+            onCancel={uploading ? handleCancel : undefined}
           />
 
           {uploadedVideoId ? (

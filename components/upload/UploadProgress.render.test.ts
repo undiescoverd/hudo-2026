@@ -91,3 +91,62 @@ describe('UploadProgress Retry (S5-NAV-004)', () => {
     assert.equal(findClickables(tree).length, 0)
   })
 })
+
+describe('UploadProgress Cancel', () => {
+  function cancellable(percent: number, error: string | null, onCancel?: () => void) {
+    return UploadProgress({
+      fileName: 'clip.mp4',
+      percent,
+      error,
+      onRetry: () => {},
+      onCancel,
+    })
+  }
+  const html = (percent: number, error: string | null, onCancel?: () => void) =>
+    renderToStaticMarkup(
+      createElement(UploadProgress, {
+        fileName: 'clip.mp4',
+        percent,
+        error,
+        onRetry: () => {},
+        onCancel,
+      })
+    )
+
+  it('shows "Cancel upload" while uploading and calls onCancel on click', () => {
+    let cancels = 0
+    const tree = cancellable(40, null, () => {
+      cancels += 1
+    })
+    assert.match(
+      html(40, null, () => {}),
+      />Cancel upload</
+    )
+    const clickables = findClickables(tree)
+    assert.equal(clickables.length, 1)
+    clickables[0]()
+    assert.equal(cancels, 1)
+  })
+
+  it('is absent when no onCancel is given', () => {
+    assert.doesNotMatch(html(40, null), /Cancel upload/)
+  })
+
+  it('is absent once the bytes are sent (complete has started) and once complete', () => {
+    // 100% is reported just before /complete starts, so the button is gone from that moment.
+    assert.doesNotMatch(
+      html(100, null, () => {}),
+      /Cancel upload/
+    )
+    assert.equal(findClickables(cancellable(100, null, () => {})).length, 0)
+  })
+
+  it('is absent on the failed state (Retry only)', () => {
+    const failed = cancellable(40, 'Network error while uploading', () => {})
+    assert.equal(findClickables(failed).length, 1)
+    assert.doesNotMatch(
+      html(40, 'Network error while uploading', () => {}),
+      /Cancel upload/
+    )
+  })
+})

@@ -28,6 +28,41 @@ export class UploadHttpError extends Error {
   }
 }
 
+/** The user cancelled the upload. Not a failure: never retried, never shown as an error. */
+export class UploadCancelledError extends Error {
+  constructor() {
+    super('Upload cancelled')
+    this.name = 'UploadCancelledError'
+  }
+}
+
+export interface UploadRun {
+  signal: AbortSignal
+  /** False once the run was cancelled or superseded: a stale run must not touch UI state. */
+  isCurrent: () => boolean
+}
+
+/** Tracks the single active upload run so Cancel, unmount and a quick second upload can't cross. */
+export function createUploadRunGuard() {
+  let active: AbortController | null = null
+  return {
+    begin(): UploadRun {
+      active?.abort()
+      const controller = new AbortController()
+      active = controller
+      return { signal: controller.signal, isCurrent: () => active === controller }
+    },
+    cancel(): void {
+      active?.abort()
+      active = null
+    },
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new UploadCancelledError()
+}
+
 /**
  * Retry only what can plausibly succeed next time: network failures, 408, 429, 5xx.
  * Any other 4xx (e.g. 403 from an expired/invalid signature) is final, since the same
@@ -46,6 +81,8 @@ async function networkFetch(url: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(url, init)
   } catch (err) {
+    // A cancelled request is final: map it before the retry wrapping below.
+    throwIfAborted(init.signal ?? undefined)
     throw new UploadHttpError('Network error during upload', undefined, { cause: err })
   }
 }
@@ -59,14 +96,43 @@ export interface RetryOptions {
   sleep?: (ms: number) => Promise<void>
   /** Injectable jitter source in [0, 1). */
   random?: () => number
+  /** Cancels the retry loop, including a pending backoff sleep, with UploadCancelledError. */
+  signal?: AbortSignal
+}
+
+/** Resolve after `sleep(ms)`, or reject with UploadCancelledError as soon as `signal` aborts. */
+async function abortableSleep(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!signal) return sleep(ms)
+  throwIfAborted(signal)
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(new UploadCancelledError())
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    await Promise.race([sleep(ms), aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** Run `fn`, retrying retryable failures with exponential backoff + jitter (50-100% of the delay). */
 export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}): Promise<T> {
-  const { maxAttempts = 3, baseDelayMs = 500, sleep = defaultSleep, random = Math.random } = opts
+  const {
+    maxAttempts = 3,
+    baseDelayMs = 500,
+    sleep = defaultSleep,
+    random = Math.random,
+    signal,
+  } = opts
   for (let attempt = 1; ; attempt++) {
+    throwIfAborted(signal)
     try {
       return await fn()
     } catch (err) {
@@ -78,7 +144,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
           { cause: err }
         )
       }
-      await sleep(baseDelayMs * 2 ** (attempt - 1) * (0.5 + random() / 2))
+      await abortableSleep(sleep, baseDelayMs * 2 ** (attempt - 1) * (0.5 + random() / 2), signal)
     }
   }
 }
@@ -179,12 +245,23 @@ export interface PresignResponse {
   partUrls?: { partNumber: number; url: string }[]
 }
 
-export async function requestPresign(input: PresignRequestInput): Promise<PresignResponse> {
-  const res = await fetch('/api/videos/upload/presign', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(buildPresignBody(input)),
-  })
+export async function requestPresign(
+  input: PresignRequestInput,
+  signal?: AbortSignal
+): Promise<PresignResponse> {
+  throwIfAborted(signal)
+  let res: Response
+  try {
+    res = await fetch('/api/videos/upload/presign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildPresignBody(input)),
+      signal,
+    })
+  } catch (err) {
+    throwIfAborted(signal)
+    throw err
+  }
 
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string }
@@ -197,21 +274,38 @@ export async function requestPresign(input: PresignRequestInput): Promise<Presig
 export function putFileWithXhr(
   url: string,
   file: File,
-  onProgress: (percent: number) => void
+  onProgress: (percent: number) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new UploadCancelledError())
     const xhr = new XMLHttpRequest()
+    // abort() does not fire onerror, so the promise is rejected here and in onabort.
+    const onAbort = () => {
+      xhr.abort()
+      reject(new UploadCancelledError())
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const done = () => signal?.removeEventListener('abort', onAbort)
     xhr.open('PUT', url)
     xhr.setRequestHeader('Content-Type', file.type)
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100))
     }
     xhr.onload = () => {
+      done()
       xhr.status >= 200 && xhr.status < 300
         ? resolve()
         : reject(new UploadHttpError(`Upload failed: ${xhr.status}`, xhr.status))
     }
-    xhr.onerror = () => reject(new UploadHttpError('Network error during upload'))
+    xhr.onerror = () => {
+      done()
+      reject(new UploadHttpError('Network error during upload'))
+    }
+    xhr.onabort = () => {
+      done()
+      reject(new UploadCancelledError())
+    }
     xhr.send(file)
   })
 }
@@ -229,6 +323,8 @@ export interface PerformUploadOptions {
   putSingle?: typeof putFileWithXhr
   /** Retry policy for each PUT (tests inject a no-op sleep). */
   retry?: RetryOptions
+  /** Cancels the upload (presign, PUTs, retry backoff). Never applied to `/complete`. */
+  signal?: AbortSignal
   /** Override the multipart abort call (tests). */
   abortMultipart?: typeof abortMultipartUpload
 }
@@ -264,23 +360,31 @@ export async function performUpload(file: File, options: PerformUploadOptions): 
     putSingle = putFileWithXhr,
     retry,
     abortMultipart = abortMultipartUpload,
+    signal,
   } = options
+  const retryOpts: RetryOptions = { ...retry, signal }
 
-  const presign = await requestPresign({
-    agencyId,
-    fileName: file.name,
-    contentType: file.type,
-    fileSizeBytes: file.size,
-    videoId: options.videoId,
-    talentId: options.talentId,
-  })
+  throwIfAborted(signal)
+  const presign = await requestPresign(
+    {
+      agencyId,
+      fileName: file.name,
+      contentType: file.type,
+      fileSizeBytes: file.size,
+      videoId: options.videoId,
+      talentId: options.talentId,
+    },
+    signal
+  )
   options.onVideoId?.(presign.videoId)
 
   if (!presign.multipart) {
     await withRetry(async () => {
       onProgress(0) // a retry restarts the transfer, so don't leave the bar at its old value
-      await putSingle(presign.uploadUrl as string, file, onProgress)
-    }, retry)
+      await putSingle(presign.uploadUrl as string, file, onProgress, signal)
+    }, retryOpts)
+    // Last point a cancel can take effect: once /complete starts, the signal is ignored.
+    throwIfAborted(signal)
     onProgress(100)
 
     const completeRes = await fetch('/api/videos/upload/complete', {
@@ -314,7 +418,8 @@ async function uploadMultipart(
   presign: PresignResponse,
   options: PerformUploadOptions
 ): Promise<string> {
-  const { agencyId, onProgress, retry } = options
+  const { agencyId, onProgress, signal } = options
+  const retry: RetryOptions = { ...options.retry, signal }
   const partUrls = presign.partUrls ?? []
   const partCount = presign.partCount as number
   const parts: { PartNumber: number; ETag: string }[] = []
@@ -340,6 +445,7 @@ async function uploadMultipart(
             partNumber,
             agencyId,
           }),
+          signal,
         })
         if (!urlRes.ok) {
           const message = await readError(urlRes, `Failed to get part URL: ${urlRes.status}`)
@@ -360,6 +466,7 @@ async function uploadMultipart(
         method: 'PUT',
         body: chunk,
         headers: { 'Content-Type': 'application/octet-stream' },
+        signal,
       })
       if (!res.ok)
         throw new UploadHttpError(`Part ${partNumber} upload failed: ${res.status}`, res.status)
@@ -371,6 +478,8 @@ async function uploadMultipart(
     onProgress(Math.round(((i + 1) / partCount) * 100))
   }
 
+  // Last point a cancel can take effect: once /complete starts, the signal is ignored.
+  throwIfAborted(signal)
   const completeRes = await fetch('/api/videos/upload/complete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

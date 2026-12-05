@@ -66,6 +66,17 @@ function escapeIlike(s: string): string {
   return s.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
 }
 
+/**
+ * True for a draft that was never uploaded to (no versions). Presign creates the draft row first,
+ * so a cancelled or abandoned upload leaves one behind until the purge sweeps it.
+ */
+export function isEmptyDraft(row: {
+  status: string
+  video_versions?: readonly unknown[] | null
+}): boolean {
+  return row.status === 'draft' && (row.video_versions ?? []).length === 0
+}
+
 // ---------------------------------------------------------------------------
 // Query builder
 // ---------------------------------------------------------------------------
@@ -127,8 +138,10 @@ export async function getAgencyVideos({
     return { data: [], error: videoError.message }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Supabase generic return
-  const rows = (videoRows ?? []) as unknown as VideoRow[]
+  // A draft with no versions was never uploaded to (a cancelled or abandoned upload leaves one
+  // behind until the daily purge, which only runs on production). Hide it, like the talent
+  // dashboard does. video_versions is a one-to-many embed, so an array.
+  const rows = ((videoRows ?? []) as unknown as VideoRow[]).filter((r) => !isEmptyDraft(r))
 
   if (rows.length === 0) {
     return { data: [], error: null }

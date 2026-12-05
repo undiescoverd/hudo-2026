@@ -6,6 +6,7 @@
  */
 
 import Link from 'next/link'
+import { Film } from 'lucide-react'
 import {
   Table,
   TableBody,
@@ -114,12 +115,12 @@ export function VideoTable({ videos, selectedIds, onSelectionChange }: Props) {
                       {video.thumbnail_r2_key ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
-                          src={`/api/videos/${video.id}/thumbnail`}
+                          src={`/api/videos/${video.id}/thumbnail?v=${video.latest_version}`}
                           alt={video.title}
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <span className="text-[10px] text-faint">—</span>
+                        <Film aria-hidden="true" className="h-5 w-5 text-white/40" />
                       )}
                     </div>
                     <div className="min-w-0">
