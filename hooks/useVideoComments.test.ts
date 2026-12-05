@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
 import type { Comment } from '@/lib/comments'
-import { makeComment } from '../components/comments/comment-fixtures'
+import { VERSION_ID, makeComment } from '../components/comments/comment-fixtures'
 import {
   COMMENT_GONE_MESSAGE,
   afterAction,
@@ -26,6 +26,7 @@ import {
   handleCommentGone,
   markDeleted,
   mergeInsert,
+  mergeServerList,
   mergeUpdate,
   patchCommentFields,
   requestDeleteComment,
@@ -908,5 +909,106 @@ describe('useVideoComments — source invariants', () => {
     assert.match(source, /runCommentDelete\(\{/)
     assert.match(source, /requestDeleteComment\(commentId\)/)
     assert.doesNotMatch(source, /\.delete\(\)/)
+  })
+})
+
+const OTHER = 'user-other'
+
+describe('mergeServerList (catch-up after reconnect / initial load race)', () => {
+  const t = (n: number) => `2026-10-23T10:00:${String(n).padStart(2, '0')}.000Z`
+  const untouched = () => false
+  const opts = (touched: string[] = []) => ({
+    touchedSince: (id: string) => touched.includes(id),
+    versionId: VERSION_ID,
+  })
+
+  it('keeps a Realtime insert that landed while the GET was in flight', () => {
+    const fromServer = makeComment({ id: 's1', createdAt: t(1) })
+    const live = makeComment({ id: 'live', createdAt: t(0) })
+    const out = mergeServerList([live], [fromServer], opts(['live']))
+    assert.deepEqual(out.map((c) => c.id).sort(), ['live', 's1'])
+    assert.equal(out.find((c) => c.id === 'live')?.deletedAt, null)
+  })
+
+  it('adds rows the server has that state missed during the gap', () => {
+    const a = makeComment({ id: 'a' })
+    const missed = makeComment({ id: 'missed' })
+    assert.deepEqual(
+      mergeServerList([a], [a, missed], opts()).map((c) => c.id),
+      ['a', 'missed']
+    )
+  })
+
+  it('keeps optimistic temp rows', () => {
+    const temp = makeComment({ id: 'temp-123' })
+    const s = makeComment({ id: 's1' })
+    const out = mergeServerList([temp], [s], opts())
+    assert.equal(out.find((c) => c.id === 'temp-123')?.deletedAt, null)
+  })
+
+  it('a stale snapshot does not undo a newer Realtime update', () => {
+    const before = makeComment({ id: 'c1', resolved: false })
+    const live = { ...before, resolved: true, resolvedBy: OTHER }
+    const stale = { ...before }
+    const out = mergeServerList([live], [stale], opts(['c1']))[0]
+    assert.equal(out.resolved, true)
+    assert.equal(out.resolvedBy, OTHER)
+  })
+
+  it('a stale snapshot does not undo a newer Realtime delete', () => {
+    const deleted = makeComment({ id: 'c1', deletedAt: t(4) })
+    const stale = { ...deleted, deletedAt: null }
+    assert.equal(mergeServerList([deleted], [stale], opts(['c1']))[0].deletedAt, t(4))
+    assert.equal(mergeServerList([deleted], [stale], opts())[0].deletedAt, t(4))
+  })
+
+  it('a touched row still gets author fields it lacks from the server copy', () => {
+    const raw = makeComment({ id: 'c1', authorName: null, authorAvatarUrl: null })
+    const named = { ...raw, authorName: 'Alex', authorAvatarUrl: 'u.png' }
+    const out = mergeServerList([raw], [named], opts(['c1']))[0]
+    assert.equal(out.authorName, 'Alex')
+    assert.equal(out.authorAvatarUrl, 'u.png')
+  })
+
+  it('preserves author fields the embed-less side lacks, in both directions', () => {
+    const named = makeComment({ id: 'c1', authorName: 'Alex', authorAvatarUrl: 'u.png' })
+    const raw = { ...named, authorName: null, authorAvatarUrl: null }
+    assert.equal(mergeServerList([named], [raw], opts())[0].authorName, 'Alex')
+    assert.equal(mergeServerList([raw], [named], opts())[0].authorName, 'Alex')
+  })
+
+  it('takes the server copy for an untouched row changed elsewhere during the gap', () => {
+    const before = makeComment({ id: 'c1', resolved: false })
+    const after = { ...before, resolved: true, resolvedAt: t(3), resolvedBy: OTHER }
+    const out = mergeServerList([before], [after], opts())[0]
+    assert.equal(out.resolved, true)
+    assert.equal(out.resolvedBy, OTHER)
+  })
+
+  it('marks the only/newest comment deleted when the server no longer returns it', () => {
+    const only = makeComment({ id: 'only', createdAt: t(9) })
+    const out = mergeServerList([only], [], opts())
+    assert.notEqual(out.find((c) => c.id === 'only')?.deletedAt, null)
+  })
+
+  it('marks an older absent row deleted but keeps one touched during the GET', () => {
+    const gone = makeComment({ id: 'gone' })
+    const fresh = makeComment({ id: 'fresh' })
+    const s = makeComment({ id: 's' })
+    const out = mergeServerList([gone, fresh], [s], opts(['fresh']))
+    assert.notEqual(out.find((c) => c.id === 'gone')?.deletedAt, null)
+    assert.equal(out.find((c) => c.id === 'fresh')?.deletedAt, null)
+  })
+
+  it('drops rows of another version (state and server list)', () => {
+    const stale = makeComment({ id: 'old-v', videoVersionId: 'other-version' })
+    const mine = makeComment({ id: 'mine' })
+    const wrongServer = makeComment({ id: 'wrong', videoVersionId: 'other-version' })
+    const out = mergeServerList([stale, mine], [wrongServer], {
+      touchedSince: untouched,
+      versionId: VERSION_ID,
+    })
+    assert.ok(!out.some((c) => c.id === 'old-v' || c.id === 'wrong'))
+    assert.ok(out.some((c) => c.id === 'mine'))
   })
 })

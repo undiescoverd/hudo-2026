@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { rowToComment, type Comment } from '@/lib/comments'
+import { TEMP_COMMENT_ID_PREFIX } from '@/components/comments/comment-permissions'
 import { useRealtimeComments } from './useRealtimeComments'
 
 interface UseVideoCommentsResult {
@@ -60,6 +61,52 @@ export function mergeUpdate(prev: Comment[], updated: Comment): Comment[] {
  */
 export function mergeInsert(prev: Comment[], comment: Comment): Comment[] {
   return prev.some((c) => c.id === comment.id) ? mergeUpdate(prev, comment) : [...prev, comment]
+}
+
+/**
+ * Fold a fresh server list (the comments GET) into state. State is never replaced
+ * wholesale: a Realtime event, a POST response or a local mutation can land while the
+ * GET is in flight, and its snapshot may predate them. `touchedSince(id)` says whether
+ * the row arrived or changed outside a GET after this GET started.
+ * - a row in both: if touched since, keep our copy (only filling author fields it lacks
+ *   from the server copy); otherwise merge the server copy like an update (a delete
+ *   never reverses).
+ * - a row only in state: kept if it is an optimistic temp row, already deleted, or
+ *   touched since; otherwise the GET omitted it because it was soft-deleted while we
+ *   weren't listening, so mark it deleted.
+ * - rows of another version are dropped.
+ */
+export function mergeServerList(
+  prev: Comment[],
+  server: Comment[],
+  opts: { touchedSince: (id: string) => boolean; versionId: string }
+): Comment[] {
+  const { touchedSince, versionId } = opts
+  const mine = prev.filter((c) => c.videoVersionId === versionId)
+  const prevById = new Map(mine.map((c) => [c.id, c]))
+  const serverIds = new Set(server.map((c) => c.id))
+
+  const merged = server
+    .filter((s) => s.videoVersionId === versionId)
+    .map((s) => {
+      const p = prevById.get(s.id)
+      if (!p) return s
+      if (!touchedSince(s.id)) return mergeUpdate([p], s)[0]
+      return {
+        ...p,
+        authorName: p.authorName ?? s.authorName,
+        authorAvatarUrl: p.authorAvatarUrl ?? s.authorAvatarUrl,
+      }
+    })
+  const now = new Date().toISOString()
+  const extras = mine
+    .filter((c) => !serverIds.has(c.id))
+    .map((c) =>
+      c.id.startsWith(TEMP_COMMENT_ID_PREFIX) || c.deletedAt !== null || touchedSince(c.id)
+        ? c
+        : { ...c, deletedAt: now }
+    )
+  return [...merged, ...extras]
 }
 
 /** userId -> author fields, learned only from comment data the client already received. */
@@ -349,6 +396,17 @@ export function useVideoComments(
   const commentsRef = useRef(comments)
   commentsRef.current = comments
   const refetcherRef = useRef<ReturnType<typeof createAuthorRefetcher> | null>(null)
+  const resyncRef = useRef<(() => void) | null>(null)
+  // Client-side sequence: the seq at which each row last arrived/changed OUTSIDE a GET
+  // (Realtime, POST response, optimistic row, local mutation). A GET only trusts its
+  // snapshot for rows not touched since it started. Reset per version.
+  const seqRef = useRef(0)
+  const touchedRef = useRef(new Map<string, number>())
+  const versionIdRef = useRef(versionId)
+  versionIdRef.current = versionId
+  const touch = useCallback((id: string) => {
+    touchedRef.current.set(id, ++seqRef.current)
+  }, [])
 
   useEffect(() => {
     if (!versionId) {
@@ -361,6 +419,11 @@ export function useVideoComments(
     let cancelled = false
     setLoading(true)
     setError(null)
+    // State holds one version's comments: drop the previous version's before loading.
+    setComments([])
+    seqRef.current = 0
+    touchedRef.current = new Map()
+    const touched = touchedRef.current
 
     const url = `/api/videos/${encodeURIComponent(videoId)}/versions/${encodeURIComponent(versionId)}/comments`
     const refetcher = createAuthorRefetcher({
@@ -372,26 +435,50 @@ export function useVideoComments(
     })
     refetcherRef.current = refetcher
 
-    fetch(url)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(await errorMessage(res, 'Failed to load comments'))
-        return res.json() as Promise<{ comments: Comment[] }>
-      })
-      .then(({ comments: data }) => {
-        if (!cancelled) {
-          setComments(data)
+    // One GET-and-merge for the initial load and every resync. Any success clears
+    // loading/error; only the initial load reports a failure (a failed resync is silent
+    // and leaves state as is). A newer resync supersedes an in-flight resync.
+    let loaded = false
+    let resyncCtl: AbortController | null = null
+    const initialCtl = new AbortController()
+    const load = (initial: boolean) => {
+      const ctl = initial ? initialCtl : new AbortController()
+      if (!initial) {
+        resyncCtl?.abort()
+        resyncCtl = ctl
+      }
+      const startSeq = seqRef.current
+      fetch(url, { signal: ctl.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(await errorMessage(res, 'Failed to load comments'))
+          return res.json() as Promise<{ comments: Comment[] }>
+        })
+        .then(({ comments: data }) => {
+          if (cancelled || ctl.signal.aborted) return
+          loaded = true
+          setComments((prev) =>
+            mergeServerList(prev, data, {
+              touchedSince: (id) => (touched.get(id) ?? 0) > startSeq,
+              versionId,
+            })
+          )
+          setError(null)
           setLoading(false)
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
+        })
+        .catch((err: unknown) => {
+          if (cancelled || ctl.signal.aborted || !initial || loaded) return
           setError(err instanceof Error ? err.message : 'Failed to load comments')
           setLoading(false)
-        }
-      })
+        })
+    }
+    load(true)
+    resyncRef.current = () => load(false)
 
     return () => {
       cancelled = true
+      initialCtl.abort()
+      resyncCtl?.abort()
+      resyncRef.current = null
       refetcher.dispose()
       if (refetcherRef.current === refetcher) refetcherRef.current = null
     }
@@ -399,20 +486,43 @@ export function useVideoComments(
 
   // A Realtime INSERT is the raw row, so its author comes from comments already in the
   // list; for a user not seen yet the refetcher reads the list through the comments API.
-  const handleInsert = useCallback((comment: Comment) => {
-    const [filled] = fillAuthors([comment], authorsOf(commentsRef.current))
-    const known = commentsRef.current.some((c) => c.id === comment.id)
-    setComments((prev) => mergeInsert(prev, filled))
-    if (filled.authorName === null && !known) refetcherRef.current?.request(comment.userId)
-  }, [])
+  const handleInsert = useCallback(
+    (comment: Comment) => {
+      if (comment.videoVersionId !== versionIdRef.current) return
+      touch(comment.id)
+      const [filled] = fillAuthors([comment], authorsOf(commentsRef.current))
+      const known = commentsRef.current.some((c) => c.id === comment.id)
+      setComments((prev) => mergeInsert(prev, filled))
+      if (filled.authorName === null && !known) refetcherRef.current?.request(comment.userId)
+    },
+    [touch]
+  )
 
-  const handleUpdate = useCallback((updated: Comment) => {
-    setComments((prev) => mergeUpdate(prev, updated))
-  }, [])
+  const handleUpdate = useCallback(
+    (updated: Comment) => {
+      touch(updated.id)
+      setComments((prev) => mergeUpdate(prev, updated))
+    },
+    [touch]
+  )
 
-  const handleDelete = useCallback((commentId: string) => {
-    setComments((prev) => markDeleted(prev, commentId))
-  }, [])
+  const handleDelete = useCallback(
+    (commentId: string) => {
+      touch(commentId)
+      setComments((prev) => markDeleted(prev, commentId))
+    },
+    [touch]
+  )
+
+  // Local mutations count as touches too, so a GET that started before them can't undo them.
+  const applyTouching = useCallback(
+    (commentId: string): Apply =>
+      (update) => {
+        touch(commentId)
+        setComments(update)
+      },
+    [touch]
+  )
 
   const handleOptimisticRollback = useCallback((tempId: string) => {
     setComments((prev) => prev.filter((c) => c.id !== tempId))
@@ -430,7 +540,7 @@ export function useVideoComments(
       const previous = commentsRef.current.find((c) => c.id === commentId)
       if (!previous) return Promise.reject(new Error('Comment not found'))
       return runCommentMutation({
-        apply: setComments,
+        apply: applyTouching(commentId),
         commentId,
         previous,
         owned,
@@ -438,7 +548,7 @@ export function useVideoComments(
         request,
       })
     },
-    []
+    [applyTouching]
   )
 
   const resolveComment = useCallback(
@@ -461,11 +571,11 @@ export function useVideoComments(
   const deleteComment = useCallback(
     (commentId: string) =>
       runCommentDelete({
-        apply: setComments,
+        apply: applyTouching(commentId),
         commentId,
         request: () => requestDeleteComment(commentId),
       }),
-    []
+    [applyTouching]
   )
 
   useRealtimeComments({
@@ -473,6 +583,7 @@ export function useVideoComments(
     onInsert: handleInsert,
     onUpdate: handleUpdate,
     onDelete: handleDelete,
+    onResync: () => resyncRef.current?.(),
   })
 
   return {
