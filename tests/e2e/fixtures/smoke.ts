@@ -9,6 +9,9 @@
  *   SMOKE_EMAIL_DOMAIN             domain you control for generated addresses (no default;
  *                                  invites/confirmations are mailed there)
  * User passwords are generated per run (crypto.randomBytes); there is no password env var.
+ * Specs that need their own isolated agency (comments-live.spec.ts) call newRun() and
+ * cleanupRun() directly instead of the worker-scoped `run` fixture, so they never share
+ * state with smoke.spec.ts. They use the same env vars; nothing extra is required.
  * Optional env:
  *   SMOKE_EXPECT_WEBHOOK           "true" once the staging Stripe test webhook is configured:
  *                                  the upgrade flow then also asserts agencies.plan flips
@@ -67,7 +70,7 @@ function generateRunPassword(): string {
   return upper + lower + digit + bytes.subarray(3).toString('hex')
 }
 
-function newRun(): SmokeRun {
+export function newRun(): SmokeRun {
   const runId = `${Date.now().toString(36)}${randomBytes(2).toString('hex')}`
   const domain = requireEnv('SMOKE_EMAIL_DOMAIN')
   return {

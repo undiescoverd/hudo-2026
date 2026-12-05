@@ -31,7 +31,16 @@ playback, comment UI). This walkthrough is the cheap check that catches that cla
 4. **Comment thread renders.** Confirm the authed video page mounts the comment thread + input
    (not just the player). The guest page (`/guest/<token>`) renders comments separately —
    check it too if guest links are in scope.
-5. **Console is clean of `media-src` CSP violations.** Read Playwright console messages and
+5. **Two-user comment loop (core feature).** Run the permanent spec; it seeds its own throwaway
+   agency, so it needs no seed users:
+   `PLAYWRIGHT_TEST_URL=<url> SMOKE_SUPABASE_URL=… SMOKE_SUPABASE_SERVICE_ROLE_KEY=… SMOKE_EMAIL_DOMAIN=… pnpm exec playwright test -c tests/e2e/smoke/playwright.smoke.config.ts comments-live`
+   (the Supabase vars must point at the project behind the URL). It signs in twice, and
+   sign-in allows 5 per 15 min per IP, so do not run it more than twice in 15 min from one IP.
+   It passes only if an agent and a talent each see the other's comment AND reply within 10s
+   without a reload, and all four persist after reload. A failure here with a green mocked
+   suite usually means the page did not hydrate (check `/_next/static/*` for 404s: a build
+   under a running dev server causes it) or realtime is not delivering.
+6. **Console is clean of `media-src` CSP violations.** Read Playwright console messages and
    confirm no `Content-Security-Policy` / `media-src` errors — a `media-src` violation means
    R2 playback is blocked even though the URL signs fine.
 

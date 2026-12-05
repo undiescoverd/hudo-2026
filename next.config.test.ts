@@ -55,3 +55,34 @@ describe('next.config.js CSP directives', () => {
     assert.ok(mediaSrc.includes('blob:'))
   })
 })
+
+describe('next.config.js distDir', () => {
+  const CONFIG_PATH = require.resolve('./next.config.js')
+
+  function loadDistDir(envValue: string | undefined): string | undefined {
+    const previous = process.env.NEXT_DIST_DIR
+    if (envValue === undefined) delete process.env.NEXT_DIST_DIR
+    else process.env.NEXT_DIST_DIR = envValue
+    delete require.cache[CONFIG_PATH]
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      return (require('./next.config.js') as { distDir?: string }).distDir
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_DIST_DIR
+      else process.env.NEXT_DIST_DIR = previous
+      delete require.cache[CONFIG_PATH]
+    }
+  }
+
+  it('defaults to .next when NEXT_DIST_DIR is unset (Vercel and dev rely on it)', () => {
+    assert.equal(loadDistDir(undefined), '.next')
+  })
+
+  it('uses NEXT_DIST_DIR when set, so the pre-push build never touches the dev .next', () => {
+    assert.equal(loadDistDir('.next-prepush'), '.next-prepush')
+  })
+
+  it('treats an empty NEXT_DIST_DIR as unset', () => {
+    assert.equal(loadDistDir(''), '.next')
+  })
+})

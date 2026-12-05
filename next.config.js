@@ -28,6 +28,10 @@ const CSP_DIRECTIVES = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The pre-push hook builds into .next-prepush (NEXT_DIST_DIR) so it can never overwrite the
+  // .next of a running dev server (that made every /_next/static/* 404 and nothing hydrated).
+  // Unset (dev, Vercel, CI) stays .next.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   async headers() {
     return [
       {

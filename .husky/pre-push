@@ -85,4 +85,4 @@ done
 [ "$fail" = 0 ] || exit 1
 
 echo "🔨 Running pnpm build (the real CI gate) — skip with git push --no-verify when iterating"
-pnpm build
+NEXT_DIST_DIR=.next-prepush pnpm build
