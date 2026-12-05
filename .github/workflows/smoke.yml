@@ -16,6 +16,11 @@ name: Staging Smoke (seven flows)
 # Human-only prerequisites: staging Stripe test webhook; Supabase "confirm email" setting on
 # staging (the suite works either way); NEXT_PUBLIC_BILLING_ENABLED=true on staging.
 # Test-user passwords are generated per run inside the fixture; no password secret exists.
+# comments-live.spec.ts (two-user live comment/reply loop) runs in the same job with the same
+# env vars: it seeds and purges its own agency, so it adds no secrets or variables. It signs
+# its two users in from Node (Supabase password grant, cookies added to the browser contexts)
+# and never calls /api/auth/signin, so it does not use the 5-per-15-min-per-IP sign-in budget
+# that smoke.spec.ts needs.
 # The URL comes only from the PLAYWRIGHT_TEST_URL secret (no dispatch override).
 
 on:

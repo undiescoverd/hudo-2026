@@ -9,6 +9,9 @@
  *   SMOKE_EMAIL_DOMAIN             domain you control for generated addresses (no default;
  *                                  invites/confirmations are mailed there)
  * User passwords are generated per run (crypto.randomBytes); there is no password env var.
+ * Specs that need their own isolated agency (comments-live.spec.ts) call newRun() and
+ * cleanupRun() directly instead of the worker-scoped `run` fixture, so they never share
+ * state with smoke.spec.ts. They use the same env vars; nothing extra is required.
  * Optional env:
  *   SMOKE_EXPECT_WEBHOOK           "true" once the staging Stripe test webhook is configured:
  *                                  the upgrade flow then also asserts agencies.plan flips
@@ -18,6 +21,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { test as base } from '@playwright/test'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { assertSmokeSupabaseProject } from './smoke-guard'
 
 export function requireEnv(name: string): string {
   const v = process.env[name]
@@ -42,17 +46,21 @@ export interface SmokeRun {
   inviteToken?: string
   guestUrl?: string
   commentText: string
+  /**
+   * Auth user ids a spec created directly through the admin API. Recorded the moment the id is
+   * known, so cleanup deletes them even if setup failed before any public.users row existed.
+   */
+  authUserIds?: string[]
   admin: SupabaseClient
 }
 
 export function adminClient(): SupabaseClient {
-  return createClient(
-    requireEnv('SMOKE_SUPABASE_URL'),
-    requireEnv('SMOKE_SUPABASE_SERVICE_ROLE_KEY'),
-    {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }
-  )
+  const url = requireEnv('SMOKE_SUPABASE_URL')
+  // Service role plus purge: refuse prod always, and any other project when the ref is given.
+  assertSmokeSupabaseProject(url, process.env.SMOKE_SUPABASE_PROJECT_REF)
+  return createClient(url, requireEnv('SMOKE_SUPABASE_SERVICE_ROLE_KEY'), {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
 }
 
 /**
@@ -67,7 +75,7 @@ function generateRunPassword(): string {
   return upper + lower + digit + bytes.subarray(3).toString('hex')
 }
 
-function newRun(): SmokeRun {
+export function newRun(): SmokeRun {
   const runId = `${Date.now().toString(36)}${randomBytes(2).toString('hex')}`
   const domain = requireEnv('SMOKE_EMAIL_DOMAIN')
   return {
@@ -112,7 +120,9 @@ export async function cleanupRun(run: SmokeRun): Promise<void> {
     .select('id, email')
     .in('email', emails)
   if (usersError) throw new Error(`smoke cleanup: users lookup failed: ${usersError.message}`)
-  const userIds = (users ?? []).map((u) => u.id as string)
+  const userIds = Array.from(
+    new Set([...(users ?? []).map((u) => u.id as string), ...(run.authUserIds ?? [])])
+  )
 
   if (userIds.length > 0) {
     const { data: memberships } = await admin
