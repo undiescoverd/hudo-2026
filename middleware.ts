@@ -1,5 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { safeRedirect } from '@/lib/auth-validation'
+import { HOME_PATH } from '@/lib/landing'
 
 /**
  * Public paths that do not require authentication.
@@ -133,7 +135,11 @@ function pageRolesFor(pathname: string): Set<string> | null {
  */
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl
-  if (isPublicPath(pathname)) {
+  // /auth/signin is public, but a signed-in visitor is sent on to their Dashboard.
+  // Only GET/HEAD: the sign-out form's POST redirect also lands on this path.
+  const isSignInPage =
+    pathname === '/auth/signin' && (request.method === 'GET' || request.method === 'HEAD')
+  if (isPublicPath(pathname) && !isSignInPage) {
     return NextResponse.next()
   }
 
@@ -183,7 +189,22 @@ export async function middleware(request: NextRequest) {
     user = data.user
   } catch (err) {
     console.error('[middleware] supabase.auth.getUser() failed:', errMessage(err))
-    return toSignIn()
+    // Never block sign-in on an error: serve the page.
+    return isSignInPage ? response : toSignIn()
+  }
+
+  if (isSignInPage) {
+    if (!user) return response
+    // Same-origin path only (safeRedirect); never loop back to sign-in itself.
+    const target = new URL(
+      safeRedirect(request.nextUrl.searchParams.get('redirect'), HOME_PATH),
+      request.url
+    )
+    if (target.pathname === '/auth/signin') {
+      target.pathname = HOME_PATH
+      target.search = ''
+    }
+    return withSessionCookies(NextResponse.redirect(target))
   }
 
   if (!user) {

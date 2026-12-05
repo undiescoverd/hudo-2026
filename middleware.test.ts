@@ -192,7 +192,11 @@ test('uploadRedirectFor does not change the /admin and /agent 403 gates', () => 
 })
 
 // Signed-in behaviour: Supabase auth + REST stubbed at the fetch layer.
-async function signedInMiddleware(path: string, memberships: Array<{ role: string }> | 'error') {
+async function signedInMiddleware(
+  path: string,
+  memberships: Array<{ role: string }> | 'error',
+  method = 'GET'
+) {
   const realFetch = globalThis.fetch
   const json = (status: number, b: unknown) =>
     new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
@@ -225,6 +229,7 @@ async function signedInMiddleware(path: string, memberships: Array<{ role: strin
     user: { id: 'u1', aud: 'authenticated' },
   }
   const req = new NextRequest('http://localhost' + path, {
+    method,
     headers: { cookie: `sb-127-auth-token=${encodeURIComponent(JSON.stringify(session))}` },
   })
   const origError = console.error
@@ -356,4 +361,93 @@ test('middleware: gated pages fail closed when the memberships query errors', as
   // /videos/<id> is not gated, so it must not trigger a memberships query failure redirect.
   const open = await signedInMiddleware('/videos/abc', 'error')
   assert.equal(open.status, 200)
+})
+
+// /auth/signin for a signed-in user (Ian's decision: send them to their Dashboard).
+// Memberships are 'error' on purpose: the signin path must never query them.
+test('middleware: signed-in /auth/signin 307s to /dashboard without a memberships query', async () => {
+  const res = await signedInMiddleware('/auth/signin', 'error')
+  assert.equal(res.status, 307)
+  assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard')
+})
+
+test('middleware: signed-in /auth/signin honours a safe ?redirect=', async () => {
+  const res = await signedInMiddleware('/auth/signin?redirect=/videos/abc?t=30', 'error')
+  assert.equal(res.status, 307)
+  const loc = new URL(res.headers.get('location')!)
+  assert.equal(loc.origin, 'http://localhost')
+  assert.equal(loc.pathname, '/videos/abc')
+  assert.equal(loc.search, '?t=30')
+})
+
+test('middleware: signed-in /auth/signin ignores unsafe or looping ?redirect=', async () => {
+  for (const target of [
+    '//evil.com',
+    'https://evil.com',
+    '/\\evil.com',
+    'javascript:alert(1)',
+    '/auth/signin',
+    '/auth/signin?redirect=/x',
+  ]) {
+    const res = await signedInMiddleware(
+      '/auth/signin?redirect=' + encodeURIComponent(target),
+      'error'
+    )
+    assert.equal(res.status, 307, target)
+    const loc = new URL(res.headers.get('location')!)
+    assert.equal(loc.origin, 'http://localhost', target)
+    assert.equal(loc.pathname, '/dashboard', target)
+  }
+})
+
+test('middleware: signed-out /auth/signin and a getUser failure serve the page', async () => {
+  const realFetch = globalThis.fetch
+  try {
+    for (const mode of ['no-session', 'server-error', 'throws'] as const) {
+      globalThis.fetch = (async () => {
+        if (mode === 'throws') throw new Error('network down')
+        return new Response(JSON.stringify({ message: 'x' }), {
+          status: mode === 'server-error' ? 500 : 401,
+          headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof fetch
+      const session = {
+        access_token: 'a',
+        refresh_token: 'r',
+        token_type: 'bearer',
+        expires_in: 3600,
+        expires_at: Math.floor(Date.now() / 1000) + 3600,
+        user: { id: 'u1', aud: 'authenticated' },
+      }
+      const headers =
+        mode === 'no-session'
+          ? undefined
+          : { cookie: `sb-127-auth-token=${encodeURIComponent(JSON.stringify(session))}` }
+      const origError = console.error
+      console.error = () => {}
+      let res
+      try {
+        res = await middleware(new NextRequest('http://localhost/auth/signin', { headers }))
+      } finally {
+        console.error = origError
+      }
+      assert.equal(res.status, 200, mode)
+      assert.equal(res.headers.get('location'), null, mode)
+    }
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('middleware: other /auth pages are unaffected for a signed-in user', async () => {
+  for (const path of ['/auth/register', '/auth/forgot-password', '/auth/invite/abc']) {
+    const res = await signedInMiddleware(path, 'error')
+    assert.equal(res.status, 200, path)
+    assert.equal(res.headers.get('location'), null, path)
+  }
+})
+
+test('middleware: POST /auth/signin is not redirected (sign-out form posts land here)', async () => {
+  const res = await signedInMiddleware('/auth/signin', [], 'POST')
+  assert.equal(res.status, 200)
 })
