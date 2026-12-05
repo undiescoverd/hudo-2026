@@ -1110,3 +1110,16 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Three client gaps: no catch-up after a socket drop or a hidden tab (events in the gap are lost); the first comments GET replaced state and wiped Realtime inserts that landed during it; and `supabase.channel(topic)` hands back a same-topic channel that is still `leaving`, on which `subscribe()` is a no-op.
   - Fix: `lib/realtime-resync.ts` gives every subscription a unique topic and resyncs on `SUBSCRIBED` (it fires again on every rejoin: `Push.resend` keeps the receive hooks) and on tab visible. Comments merge the server list using a client-side touch sequence, so a stale GET can't undo a newer live update or hide a row that arrived during it, and rows deleted while offline get marked deleted. Notifications refetch; video status refreshes on rejoin and visible, but not on the first subscribe.
 - **Gotcha (if any):** sign-in is limited to 5 tries per 15 min per IP and per email, so scripted Playwright logins lock the shared dev accounts out for you as well. Sign in once and reuse `storageState`.
+
+## 2026-12-05 — Talent click-through fixes (plan docs/superpowers/plans/2026-12-05-talent-walk-fixes.md)
+
+- **Task:** fix the findings from a live talent click-through on hudo-dev, plus Ian's report that new comments and replies weren't coming up.
+- **Models:** planner=opus, executor=sonnet (Tasks 1, 2, 6) and haiku (Task 3), review=sonnet + hudo-security-reviewer, plan check=sonnet + advisor
+- **Outcome:** partial. PRs #280 (Sentry consent transport), #281 (timeline marker labels), #282 (server-side page gates + signed-in /auth/signin redirect), and this PR (comment loop guard). Tasks 4–5 (upload Cancel, thumbnails) wait for #276 and #277 to merge.
+- **Notes:**
+  - Comments "not coming up" on localhost was not an app bug. A `git push` without `--no-verify` on 2026-11-29 ran the pre-push `pnpm build` in the main checkout and overwrote `.next` under the running dev server. Every `/_next/static/*` request then 404'd, so pages rendered without hydrating and Post/Reply did nothing (zero comment POSTs in the dev log). After a restart, a two-browser repro passed in both directions in about 3s. Fix: the pre-push build now writes to `.next-prepush` (`NEXT_DIST_DIR`).
+  - `tests/e2e/smoke/comments-live.spec.ts` checks the two-user comment and reply loop live. It seeds its own agency, signs in from Node via `@supabase/ssr` (no `/api/auth/signin`), and waits for the Realtime "Subscribed to PostgreSQL" frame before posting.
+  - Sentry: `session` and `client_report` envelopes skip `beforeSend`, so they reached Sentry with consent declined. Confirmed live, then fixed with a transport-level gate.
+  - Gated pages returned 200 for talent because `app/(dashboard)/loading.tsx` streams a shell before the page's `redirect()`. The gate now lives in middleware.
+  - Thumbnails were never generated (`lib/thumbnail.ts` is unused), and the thumbnail GET returns JSON, which an `<img>` can't show. Planned in Task 5 together with an `img-src` CSP change.
+- **Gotcha (if any):** never run `pnpm build` (or a plain `git push`, which builds) in a checkout whose dev server is running unless the build uses its own `distDir`. And the smoke suite already uses about 4 of the 5 app sign-ins allowed per 15 min per IP, so new smoke specs must sign in from Node, not through `/api/auth/signin`.
