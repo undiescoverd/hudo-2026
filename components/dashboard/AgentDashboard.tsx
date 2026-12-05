@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input'
 import { VideoTable } from '@/components/dashboard/VideoTable'
 import { StatusFilter } from '@/components/dashboard/StatusFilter'
 import { BulkStatusUpdate } from '@/components/dashboard/BulkStatusUpdate'
-import { NeedsYouStrip } from '@/components/dashboard/NeedsYouStrip'
+import { NeedsYouStrip, NEEDS_ATTENTION_STATUSES } from '@/components/dashboard/NeedsYouStrip'
 import type { AgencyVideoRow } from '@/lib/dashboard'
 import type { VideoStatus } from '@/lib/video-status'
 
@@ -75,14 +75,17 @@ export function AgentDashboard({ initialVideos }: Props) {
     fetchVideos(statusFilter, searchQuery)
   }
 
-  // Needs-you reflects the unfiltered list: current rows when no filter is
+  // Needs-attention reflects the unfiltered list: current rows when no filter is
   // active, otherwise the server-loaded rows.
   const unfiltered = statusFilter.length === 0 && !searchQuery.trim()
   const needsYouSource = unfiltered ? videos : initialVideos
 
   return (
     <div className="space-y-4">
-      <NeedsYouStrip videos={needsYouSource} />
+      <NeedsYouStrip
+        videos={needsYouSource}
+        onShowMore={() => handleStatusChange(NEEDS_ATTENTION_STATUSES)}
+      />
 
       {/* Filters row */}
       <div className="flex flex-col sm:flex-row gap-3 sm:items-center">

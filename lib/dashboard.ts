@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { VideoStatus } from '@/lib/video-status'
+import { fetchSeenBy, type SeenByEntry } from '@/lib/seen-by'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -24,6 +25,12 @@ export type AgencyVideoRow = {
   latest_version: number
   comment_count: number
   last_activity: string // ISO timestamp — max(updated_at, latest comment created_at)
+  /**
+   * Staff who opened the current version, most recent first (S5-FLOW-009).
+   * Empty = nobody yet. Absent/null = the lookup failed or was not requested,
+   * so the UI shows nothing rather than a misleading "Not seen yet".
+   */
+  seen_by?: SeenByEntry[] | null
 }
 
 export type GetAgencyVideosParams = {
@@ -155,7 +162,10 @@ export async function getAgencyVideos({
     countMap.set(r.video_id, existing + (r.comments?.length ?? 0))
   }
 
-  // ---- 3. Transform rows -----------------------------------------------
+  // ---- 3. Seen-by (staff only; the RPC enforces membership) ---------------
+  const seenByMap = await fetchSeenBy(supabase, videoIds)
+
+  // ---- 4. Transform rows -----------------------------------------------
   const result: AgencyVideoRow[] = rows.map((row) => {
     const versions = row.video_versions ?? []
     const latestVersion =
@@ -178,6 +188,7 @@ export async function getAgencyVideos({
       latest_version: latestVersion,
       comment_count: countMap.get(row.id) ?? 0,
       last_activity: lastActivity,
+      seen_by: seenByMap ? (seenByMap.get(row.id) ?? []) : null,
     }
   })
 
