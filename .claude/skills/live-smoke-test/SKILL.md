@@ -33,9 +33,12 @@ playback, comment UI). This walkthrough is the cheap check that catches that cla
    check it too if guest links are in scope.
 5. **Two-user comment loop (core feature).** Run the permanent spec; it seeds its own throwaway
    agency, so it needs no seed users:
-   `PLAYWRIGHT_TEST_URL=<url> SMOKE_SUPABASE_URL=… SMOKE_SUPABASE_SERVICE_ROLE_KEY=… SMOKE_EMAIL_DOMAIN=… pnpm exec playwright test -c tests/e2e/smoke/playwright.smoke.config.ts comments-live`
-   (the Supabase vars must point at the project behind the URL). It signs in twice, and
-   sign-in allows 5 per 15 min per IP, so do not run it more than twice in 15 min from one IP.
+   `PLAYWRIGHT_TEST_URL=<url> SMOKE_SUPABASE_URL=https://<ref>.supabase.co SMOKE_SUPABASE_PROJECT_REF=<ref> SMOKE_SUPABASE_SERVICE_ROLE_KEY=… SMOKE_EMAIL_DOMAIN=… pnpm exec playwright test -c tests/e2e/smoke/playwright.smoke.config.ts comments-live`
+   (the Supabase vars must point at the project behind the URL: hudo-dev
+   `xyeqnjboqimvhdwnyqbt` for localhost, hudo-staging `egabjtxrrcuzooyclwgw` for a Preview URL;
+   the fixture refuses the hudo-prod ref always and any host that does not match the ref). It
+   signs both users in from Node and sets their cookies, so it never uses the 5-per-15-min
+   sign-in limit and can be re-run freely.
    It passes only if an agent and a talent each see the other's comment AND reply within 10s
    without a reload, and all four persist after reload. A failure here with a green mocked
    suite usually means the page did not hydrate (check `/_next/static/*` for 404s: a build

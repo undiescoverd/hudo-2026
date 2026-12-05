@@ -14,9 +14,9 @@
  * Why it exists: a build under a running dev server once left the page un-hydrated, so Post and
  * Reply silently did nothing and the mocked unit suite stayed green.
  */
-import { test, expect, type Page } from '@playwright/test'
-import { newRun, cleanupRun, type SmokeRun } from '../fixtures/smoke'
-import { AuthPage } from '../pages/AuthPage'
+import { test, expect, type Browser, type Page } from '@playwright/test'
+import { createServerClient } from '@supabase/ssr'
+import { newRun, cleanupRun, requireEnv, type SmokeRun } from '../fixtures/smoke'
 
 const OTHER_USER_MS = 10_000
 
@@ -30,6 +30,8 @@ async function seedAgency(run: SmokeRun): Promise<void> {
       user_metadata: { full_name: fullName },
     })
     if (error || !data.user) throw new Error(`seed: createUser ${email}: ${error?.message}`)
+    // Recorded at once so cleanup removes the account even if a later seed step fails.
+    run.authUserIds = [...(run.authUserIds ?? []), data.user.id]
     return data.user.id
   }
 
@@ -130,6 +132,11 @@ function composer(page: Page) {
   return page.getByRole('textbox', { name: 'Comment', exact: true })
 }
 
+/** The comment panel: the "Comments · N" heading's grandparent (header div, then panel root). */
+function panel(page: Page) {
+  return page.getByRole('heading', { name: /^Comments/ }).locator('xpath=../..')
+}
+
 async function openVideo(page: Page, run: SmokeRun): Promise<void> {
   const joined = watchRealtimeJoin(page, run.versionId!)
   await page.goto(`/videos/${run.videoId}`)
@@ -146,54 +153,137 @@ async function openVideo(page: Page, run: SmokeRun): Promise<void> {
   ])
 }
 
-/** Exactly one element shows this text. A duplicate (e.g. realtime echo + POST) fails here. */
+/** Exactly one element in the comment panel shows this text. A duplicate fails here. */
 function shown(page: Page, text: string) {
-  return page.getByText(text, { exact: true })
+  return panel(page).getByText(text, { exact: true })
+}
+
+/** Click, then require the comments POST to come back 201 (persisted, not just optimistic). */
+async function submitAndAwaitCreated(page: Page, submit: () => Promise<void>): Promise<void> {
+  const created = page.waitForResponse(
+    (r) =>
+      r.request().method() === 'POST' &&
+      /\/api\/videos\/[^/]+\/versions\/[^/]+\/comments$/.test(new URL(r.url()).pathname),
+    { timeout: OTHER_USER_MS }
+  )
+  await submit()
+  expect((await created).status()).toBe(201)
 }
 
 async function postComment(page: Page, text: string): Promise<void> {
   await composer(page).fill(text)
-  await page.getByRole('button', { name: 'Post', exact: true }).click()
+  await submitAndAwaitCreated(page, () =>
+    page.getByRole('button', { name: 'Post', exact: true }).click()
+  )
   await expect(shown(page, text)).toHaveCount(1, { timeout: OTHER_USER_MS })
 }
 
 async function postReply(page: Page, parentText: string, text: string): Promise<void> {
-  const parent = page.locator('div.group').filter({ hasText: parentText }).last()
+  const parent = panel(page).locator('div.group').filter({ hasText: parentText }).last()
   await parent
     .getByRole('button', { name: /^Reply to / })
     .first()
     .click()
   await page.getByRole('textbox', { name: /^Reply to / }).fill(text)
-  await page.getByRole('button', { name: 'Reply', exact: true }).click()
+  await submitAndAwaitCreated(page, () =>
+    page.getByRole('button', { name: 'Reply', exact: true }).click()
+  )
   await expect(shown(page, text)).toHaveCount(1, { timeout: OTHER_USER_MS })
+}
+
+/**
+ * Signs a user in from Node and returns the cookies the app reads, so the browser never calls
+ * /api/auth/signin (rate limited to 5 per 15 min per IP, which the rest of the smoke suite
+ * already uses up). @supabase/ssr produces the exact cookie format the middleware expects.
+ * The service-role key is accepted as the API key for the password grant; the session that
+ * comes back belongs to the user, so no anon-key env var is needed.
+ */
+async function signInCookies(
+  email: string,
+  password: string
+): Promise<{ name: string; value: string }[]> {
+  const jar = new Map<string, string>()
+  const supabase = createServerClient(
+    requireEnv('SMOKE_SUPABASE_URL'),
+    requireEnv('SMOKE_SUPABASE_SERVICE_ROLE_KEY'),
+    {
+      cookies: {
+        getAll: () => [...jar].map(([name, value]) => ({ name, value })),
+        setAll: (list) => {
+          for (const { name, value, options } of list) {
+            if (!value || options?.maxAge === 0) jar.delete(name)
+            else jar.set(name, value)
+          }
+        },
+      },
+      auth: { persistSession: true, autoRefreshToken: false },
+    }
+  )
+  const { error } = await supabase.auth.signInWithPassword({ email, password })
+  if (error) throw new Error(`sign-in for ${email} failed: ${error.message}`)
+  // The cookie write happens from an auth-state callback; wait for it rather than sleeping.
+  await expect.poll(() => jar.size, { timeout: 5_000 }).toBeGreaterThan(0)
+  return [...jar].map(([name, value]) => ({ name, value }))
+}
+
+async function signedInPage(browser: Browser, email: string, password: string) {
+  const ctx = await browser.newContext()
+  const baseURL = requireEnv('PLAYWRIGHT_TEST_URL')
+  const cookies = await signInCookies(email, password)
+  await ctx.addCookies(cookies.map(({ name, value }) => ({ name, value, url: baseURL })))
+  const page = await ctx.newPage()
+  return { ctx, page }
 }
 
 // A covered or disabled button fails in 15s instead of waiting out the whole test timeout.
 test.use({ actionTimeout: 15_000 })
 
+let run: SmokeRun | undefined
+let testPassed = false
+
+// Cleanup has its own hook and timeout, so a slow or failing purge cannot hide the real
+// failure: its error is logged, and rethrown only when the test itself passed.
+test.afterAll(async () => {
+  test.setTimeout(120_000)
+  if (!run) return
+  try {
+    await cleanupRun(run)
+  } catch (e) {
+    console.error('comments-live cleanup failed:', e instanceof Error ? e.message : e)
+    if (testPassed) throw e
+  }
+})
+
 test('two users see each other comments and replies live, and after reload', async ({
   browser,
 }) => {
   test.setTimeout(180_000)
-  const run = newRun()
-  const talentCtx = await browser.newContext()
-  const agentCtx = await browser.newContext()
+  const r = (run = newRun())
+  const contexts: { close(): Promise<void> }[] = []
   try {
-    await seedAgency(run)
-    const talent = await talentCtx.newPage()
-    const agent = await agentCtx.newPage()
+    await seedAgency(r)
+    // Both users are signed in from Node; the browsers must never hit /api/auth/signin.
+    const talentSide = await signedInPage(browser, r.talentEmail, r.password)
+    contexts.push(talentSide.ctx)
+    const agentSide = await signedInPage(browser, r.ownerEmail, r.password)
+    contexts.push(agentSide.ctx)
+    const talent = talentSide.page
+    const agent = agentSide.page
 
-    // One sign-in per user (sign-in is rate limited).
-    await new AuthPage(talent).signIn(run.talentEmail, run.password)
-    await new AuthPage(agent).signIn(run.ownerEmail, run.password)
+    const signInRequests: string[] = []
+    for (const page of [talent, agent]) {
+      page.on('request', (req) => {
+        if (new URL(req.url()).pathname === '/api/auth/signin') signInRequests.push(req.url())
+      })
+    }
 
-    await openVideo(talent, run)
-    await openVideo(agent, run)
+    await openVideo(talent, r)
+    await openVideo(agent, r)
 
-    const talentTop = `Talent comment ${run.runId}`
-    const agentTop = `Agent comment ${run.runId}`
-    const agentReply = `Agent reply ${run.runId}`
-    const talentReply = `Talent reply ${run.runId}`
+    const talentTop = `Talent comment ${r.runId}`
+    const agentTop = `Agent comment ${r.runId}`
+    const agentReply = `Agent reply ${r.runId}`
+    const talentReply = `Talent reply ${r.runId}`
 
     await test.step('talent comment reaches the agent live', async () => {
       await postComment(talent, talentTop)
@@ -224,13 +314,10 @@ test('two users see each other comments and replies live, and after reload', asy
         }
       }
     })
+
+    expect(signInRequests, 'the browsers must not call /api/auth/signin').toEqual([])
+    testPassed = true
   } finally {
-    // Cleanup must run even when a step timed out and the contexts are already broken.
-    try {
-      await talentCtx.close()
-      await agentCtx.close()
-    } finally {
-      await cleanupRun(run)
-    }
+    for (const c of contexts) await c.close().catch(() => undefined)
   }
 })

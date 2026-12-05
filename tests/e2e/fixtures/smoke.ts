@@ -21,6 +21,7 @@
 import { createHash, randomBytes } from 'crypto'
 import { test as base } from '@playwright/test'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { assertSmokeSupabaseProject } from './smoke-guard'
 
 export function requireEnv(name: string): string {
   const v = process.env[name]
@@ -45,17 +46,21 @@ export interface SmokeRun {
   inviteToken?: string
   guestUrl?: string
   commentText: string
+  /**
+   * Auth user ids a spec created directly through the admin API. Recorded the moment the id is
+   * known, so cleanup deletes them even if setup failed before any public.users row existed.
+   */
+  authUserIds?: string[]
   admin: SupabaseClient
 }
 
 export function adminClient(): SupabaseClient {
-  return createClient(
-    requireEnv('SMOKE_SUPABASE_URL'),
-    requireEnv('SMOKE_SUPABASE_SERVICE_ROLE_KEY'),
-    {
-      auth: { persistSession: false, autoRefreshToken: false },
-    }
-  )
+  const url = requireEnv('SMOKE_SUPABASE_URL')
+  // Service role plus purge: refuse prod always, and any other project when the ref is given.
+  assertSmokeSupabaseProject(url, process.env.SMOKE_SUPABASE_PROJECT_REF)
+  return createClient(url, requireEnv('SMOKE_SUPABASE_SERVICE_ROLE_KEY'), {
+    auth: { persistSession: false, autoRefreshToken: false },
+  })
 }
 
 /**
@@ -115,7 +120,9 @@ export async function cleanupRun(run: SmokeRun): Promise<void> {
     .select('id, email')
     .in('email', emails)
   if (usersError) throw new Error(`smoke cleanup: users lookup failed: ${usersError.message}`)
-  const userIds = (users ?? []).map((u) => u.id as string)
+  const userIds = Array.from(
+    new Set([...(users ?? []).map((u) => u.id as string), ...(run.authUserIds ?? [])])
+  )
 
   if (userIds.length > 0) {
     const { data: memberships } = await admin
