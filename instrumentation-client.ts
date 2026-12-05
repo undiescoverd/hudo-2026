@@ -1,8 +1,9 @@
 import * as Sentry from '@sentry/nextjs'
+import { makeConsentGatedTransport } from './lib/sentry-consent-transport'
 
 // Consent check inlined here because instrumentation context cannot import from lib/posthog.ts.
 // Must match CONSENT_KEY in lib/posthog.ts ('hudo_cookie_consent').
-// GDPR/PECR: ALL Sentry data (errors + transactions) must be blocked until consent is granted.
+// GDPR/PECR: ALL Sentry traffic (every envelope: errors, transactions, sessions, client reports) must be blocked until consent is granted; the transport gate below enforces it.
 function hasConsent(): boolean {
   if (typeof window === 'undefined') return false
   return localStorage.getItem('hudo_cookie_consent') === 'granted'
@@ -23,6 +24,8 @@ function redactEmailParam(url: string): string {
 
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  // Gates every envelope (sessions, client reports) that beforeSend never sees.
+  transport: makeConsentGatedTransport(hasConsent),
   tracesSampleRate: 0.1,
   debug: false,
   replaysSessionSampleRate: 0,
