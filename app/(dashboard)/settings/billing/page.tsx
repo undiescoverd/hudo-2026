@@ -41,12 +41,16 @@ export default async function BillingSettingsPage() {
   // before anything needs the service-role key. Order deterministically so a
   // multi-agency user always lands on the same agency (the portal route is scoped by
   // this agencyId). Read fresh every request.
-  const { data: candidateRows } = await supabase
+  const { data: candidateRows, error: membershipsError } = await supabase
     .from('memberships')
     .select('agency_id, role, can_manage_billing')
     .eq('user_id', user.id)
     .in('role', ['owner', 'admin_agent'])
     .order('created_at', { ascending: true })
+  // A failed read must surface (error boundary), not look like "no billing access".
+  if (membershipsError) {
+    throw new Error(`[settings/billing] memberships read failed: ${membershipsError.message}`)
+  }
 
   // Role check before the flag check, so a talent or agent never sees the flag-off
   // placeholder. Middleware gates this path first; this is defence in depth.
