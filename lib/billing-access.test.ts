@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
+  billingPageOutcome,
   canChangePlan,
   canGrantBillingAccess,
   canViewBilling,
@@ -168,5 +169,40 @@ describe('pickBillingMembership (billing page agency choice)', () => {
       pickBillingMembership([{ role: 'admin_agent', can_manage_billing: false }]),
       undefined
     )
+  })
+})
+
+describe('billingPageOutcome (/settings/billing decision)', () => {
+  it('no owner or granted admin_agent membership redirects to /dashboard, flag on or off', () => {
+    for (const rows of [
+      [],
+      [{ role: 'talent' }],
+      [{ role: 'agent' }],
+      [{ role: 'admin_agent', can_manage_billing: false }],
+      [{ role: 'bogus' }],
+    ]) {
+      for (const enabled of [true, false]) {
+        assert.deepEqual(billingPageOutcome(rows, enabled), { kind: 'redirect', to: '/dashboard' })
+      }
+    }
+  })
+
+  it('the role check runs before the flag-off placeholder', () => {
+    assert.equal(billingPageOutcome([{ role: 'talent' }], false).kind, 'redirect')
+    assert.equal(billingPageOutcome([{ role: 'owner' }], false).kind, 'placeholder')
+    assert.equal(
+      billingPageOutcome([{ role: 'admin_agent', can_manage_billing: true }], false).kind,
+      'placeholder'
+    )
+  })
+
+  it('flag on: shows the owner membership first, then a granted admin agent', () => {
+    const owner = { role: 'owner', agency_id: 'a1' }
+    const delegate = { role: 'admin_agent', can_manage_billing: true, agency_id: 'a2' }
+    assert.deepEqual(billingPageOutcome([delegate, owner], true), {
+      kind: 'show',
+      membership: owner,
+    })
+    assert.deepEqual(billingPageOutcome([delegate], true), { kind: 'show', membership: delegate })
   })
 })

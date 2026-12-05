@@ -192,12 +192,15 @@ test('uploadRedirectFor does not change the /admin and /agent 403 gates', () => 
 })
 
 // Signed-in behaviour: Supabase auth + REST stubbed at the fetch layer.
+// Number of /rest/v1/memberships requests made by the most recent signedInMiddleware call.
+let membershipQueries = 0
 async function signedInMiddleware(
   path: string,
   memberships: Array<{ role: string }> | 'error',
   method = 'GET'
 ) {
   const realFetch = globalThis.fetch
+  membershipQueries = 0
   const json = (status: number, b: unknown) =>
     new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } })
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -214,6 +217,7 @@ async function signedInMiddleware(
       })
     }
     if (url.pathname === '/rest/v1/memberships') {
+      membershipQueries++
       return memberships === 'error'
         ? json(500, { code: 'XX000', message: 'boom', details: null, hint: null })
         : json(200, memberships)
@@ -305,9 +309,17 @@ test('pageRedirectFor: /settings/billing is owner and admin_agent only', () => {
   assert.equal(pageRedirectFor('/settings/billingx', ['talent']), null)
 })
 
-test('pageRedirectFor: /talent always redirects, other paths untouched', () => {
-  assert.equal(pageRedirectFor('/talent', ['owner']), '/dashboard')
-  assert.equal(pageRedirectFor('/talent', []), '/dashboard')
+test('pageRedirectFor: a trailing slash is the same page', () => {
+  assert.equal(pageRedirectFor('/videos/', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/videos/', ['agent']), null)
+  assert.equal(pageRedirectFor('/videos/abc/', ['talent']), null)
+  assert.equal(pageRedirectFor('/settings/team/', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/settings/billing/', ['talent']), '/dashboard')
+  assert.equal(pageRedirectFor('/', []), null)
+})
+
+test('pageRedirectFor: other paths untouched (/talent is handled earlier in middleware)', () => {
+  assert.equal(pageRedirectFor('/talent', ['owner']), null)
   assert.equal(pageRedirectFor('/dashboard', []), null)
   assert.equal(pageRedirectFor('/settings/notifications', ['talent']), null)
 })
@@ -326,14 +338,27 @@ test('middleware: gated pages 307 to /dashboard for the wrong role', async () =>
   }
 })
 
-test('middleware: /talent 307s to /dashboard without querying memberships', async () => {
-  // 'error' would make a memberships query fail closed; the redirect target is the same,
-  // so assert via a user with no talent role too.
-  for (const memberships of [[{ role: 'owner' }], []] as const) {
-    const res = await signedInMiddleware('/talent', [...memberships])
-    assert.equal(res.status, 307)
-    assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard')
+test('middleware: /talent and sub-paths 307 to /dashboard without a memberships query', async () => {
+  for (const path of ['/talent', '/talent/', '/talent/x']) {
+    for (const memberships of [[{ role: 'owner' }], [{ role: 'talent' }], []] as const) {
+      const res = await signedInMiddleware(path, [...memberships])
+      assert.equal(res.status, 307, path)
+      assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard', path)
+      assert.equal(membershipQueries, 0, path)
+    }
   }
+})
+
+test('middleware: a trailing slash cannot bypass the page gates', async () => {
+  for (const path of ['/videos/', '/settings/team/', '/settings/billing/']) {
+    const res = await signedInMiddleware(path, [{ role: 'talent' }])
+    assert.equal(res.status, 307, path)
+    assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard', path)
+    assert.equal(membershipQueries, 1, path)
+  }
+  const open = await signedInMiddleware('/videos/abc/', [{ role: 'talent' }])
+  assert.equal(open.status, 200)
+  assert.equal(membershipQueries, 0)
 })
 
 test('middleware: gated pages pass for allowed roles, including mixed-role users', async () => {
@@ -369,6 +394,23 @@ test('middleware: signed-in /auth/signin 307s to /dashboard without a membership
   const res = await signedInMiddleware('/auth/signin', 'error')
   assert.equal(res.status, 307)
   assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard')
+  assert.equal(membershipQueries, 0)
+})
+
+test('middleware: HEAD /auth/signin redirects like GET', async () => {
+  const res = await signedInMiddleware('/auth/signin', 'error', 'HEAD')
+  assert.equal(res.status, 307)
+  assert.equal(new URL(res.headers.get('location')!).pathname, '/dashboard')
+  assert.equal(membershipQueries, 0)
+})
+
+test('middleware: signed-in /auth/signin?error=… serves the page so the message stays visible', async () => {
+  for (const path of ['/auth/signin?error=auth', '/auth/signin?error=auth&redirect=/videos/abc']) {
+    const res = await signedInMiddleware(path, 'error')
+    assert.equal(res.status, 200, path)
+    assert.equal(res.headers.get('location'), null, path)
+    assert.equal(membershipQueries, 0, path)
+  }
 })
 
 test('middleware: signed-in /auth/signin honours a safe ?redirect=', async () => {

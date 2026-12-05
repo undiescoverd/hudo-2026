@@ -41,7 +41,7 @@ const AGENT_ROLES = new Set(['owner', 'admin_agent', 'agent'])
 // Explicit role sets rather than lib/auth roleAtLeast(): an unknown role string
 // has indexOf -1 there, which would pass the check (fail open).
 // /talent is not role-gated here: it is a bare redirect to /dashboard (#249),
-// handled by pageRedirectFor, so a user with no memberships gets the redirect, not a 403.
+// handled early in middleware(), so a user with no memberships gets the redirect, not a 403.
 const GATED_PREFIXES: Array<[string, Set<string>]> = [
   ['/admin', ADMIN_ROLES],
   ['/agent', AGENT_ROLES],
@@ -96,19 +96,19 @@ export function uploadRedirectFor(pathname: string, roles: string[]): string | n
  * - /videos (the list only; /videos/<id> stays open to talent): owner, admin_agent, agent
  * - /settings/team: owner, admin_agent, agent (the roles that can invite)
  * - /settings/billing: owner, admin_agent (the page still checks can_manage_billing)
- * - /talent: a bare redirect for everyone (#249)
  * Returns '/dashboard' when the user must leave, otherwise null. A user with no
  * memberships is redirected from the role-gated pages.
  */
 export function pageRedirectFor(pathname: string, roles: string[]): string | null {
-  if (hasPrefix(pathname, '/talent')) return '/dashboard'
   const allowed = pageRolesFor(pathname)
   if (allowed === null) return null
   return roles.some((role) => allowed.has(role)) ? null : '/dashboard'
 }
 
 /** Roles allowed on a role-gated page path, or null when the path is not page-gated. */
-function pageRolesFor(pathname: string): Set<string> | null {
+function pageRolesFor(rawPathname: string): Set<string> | null {
+  // Trailing slash is the same page (`/videos/`), but `/videos/<id>` stays open.
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') || '/' : rawPathname
   if (pathname === '/videos') return AGENT_ROLES
   if (hasPrefix(pathname, '/settings/team')) return AGENT_ROLES
   if (hasPrefix(pathname, '/settings/billing')) return ADMIN_ROLES
@@ -128,8 +128,8 @@ function pageRolesFor(pathname: string): Set<string> | null {
  *   memberships table. Returns 403 for insufficient role.
  * - /upload is talent-only: anyone without a talent membership is redirected
  *   to /dashboard (307), fail-closed on a memberships error.
- * - /videos (list), /settings/team, /settings/billing and /talent redirect the wrong
- *   role to /dashboard (307); see pageRedirectFor.
+ * - /videos (list), /settings/team, /settings/billing redirect the wrong role to
+ *   /dashboard (307); see pageRedirectFor. /talent always redirects there.
  * - Fails closed: a getUser failure redirects to sign-in, a memberships failure
  *   returns 403 (/admin, /agent) or redirects to /dashboard (/upload, page gates).
  */
@@ -194,7 +194,8 @@ export async function middleware(request: NextRequest) {
   }
 
   if (isSignInPage) {
-    if (!user) return response
+    // A failure message (?error=, from /auth/callback) must stay visible.
+    if (!user || request.nextUrl.searchParams.has('error')) return response
     // Same-origin path only (safeRedirect); never loop back to sign-in itself.
     const target = new URL(
       safeRedirect(request.nextUrl.searchParams.get('redirect'), HOME_PATH),
@@ -213,9 +214,9 @@ export async function middleware(request: NextRequest) {
   }
 
   const toDashboard = () => {
-    const dashboardUrl = request.nextUrl.clone()
-    dashboardUrl.pathname = '/dashboard'
-    dashboardUrl.search = ''
+    // Not nextUrl.clone(): NextURL keeps a request's trailing slash (`/videos/` would
+    // redirect to `/dashboard/`).
+    const dashboardUrl = new URL('/dashboard', request.url)
     return withSessionCookies(NextResponse.redirect(dashboardUrl))
   }
 
