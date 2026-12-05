@@ -1123,3 +1123,17 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Gated pages returned 200 for talent because `app/(dashboard)/loading.tsx` streams a shell before the page's `redirect()`. The gate now lives in middleware.
   - Thumbnails were never generated (`lib/thumbnail.ts` is unused), and the thumbnail GET returns JSON, which an `<img>` can't show. Planned in Task 5 together with an `img-src` CSP change.
 - **Gotcha (if any):** never run `pnpm build` (or a plain `git push`, which builds) in a checkout whose dev server is running unless the build uses its own `distDir`. And the smoke suite already uses about 4 of the 5 app sign-ins allowed per 15 min per IP, so new smoke specs must sign in from Node, not through `/api/auth/signin`.
+
+## 2026-12-06 — Upload Cancel + thumbnails that render (plan Tasks 4–5)
+
+- **Task:** docs/superpowers/plans/2026-12-05-talent-walk-fixes.md Tasks 4 and 5 (PR `chore/upload-cancel-thumbnail`).
+- **Models:** planner=opus, executor=sonnet, review=sonnet + hudo-security-reviewer
+- **Outcome:** partial (built, reviewed, PR open; live checks pending)
+- **Notes:**
+  - First merge round done: #279–#284, then #276 and #277. `0034_seen_by_rpc.sql` (from #277) applied to dev and staging with `scripts/db-push.sh` after the merge. A fresh dry-run on both reports up to date.
+  - Cancel: `AbortSignal` reaches presign, `multipart-url`, part PUTs and the retry sleep, never `/complete`. `createUploadRunGuard` stops a cancelled run from touching a newer run's state. Empty drafts stay in the DB (no new delete path) and are hidden by `isEmptyDraft` on the agent dashboard and `/videos`.
+  - Thumbnails: the GET returned JSON, so every `<img>` was broken even with a key. It now 302s to the signed URL, `img-src` allows R2, and `captureAndUploadThumbnail` runs fire-and-forget after upload.
+  - Security review found the thumbnail GET did not scope talent to their own videos (it only checked membership). Fixed to match `playback-url`.
+  - Review also found an abort landing during a response-body read surfaced as a DOMException instead of `UploadCancelledError`, and an unguarded `onVideoId` could write a cancelled draft id into a newer run. Both fixed.
+  - Known trade-offs: the empty-draft filter runs after `.range()`, so a page can return fewer rows than the limit; a new version can show the old frame for up to ~10 min via the cached 302; the thumbnail POST limit is 20 per hour per user.
+- **Gotcha (if any):** `scripts/db-push.sh` reads the gitignored `.env.*` files, so run it from the main checkout, not a fresh worktree. A `sed -i -e` without a backup suffix fails on macOS and, inside an `&&` chain with `;`, lets `git add` and `rebase --continue` commit conflict markers: use python for conflict resolution and grep for markers before `git add`.

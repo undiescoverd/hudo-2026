@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { videosListRedirectFor } from '@/lib/landing'
+import { isEmptyDraft } from '@/lib/dashboard'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { getCurrentUserRole } from '@/lib/auth-helpers'
 import { StatusBadge } from '@/lib/video-status'
@@ -12,6 +13,7 @@ type Video = {
   status: string
   thumbnail_r2_key: string | null
   created_at: string
+  video_versions: { id: string }[] | null
 }
 
 export default async function VideosPage() {
@@ -28,7 +30,10 @@ export default async function VideosPage() {
 
   const { data: videos, error } = await supabase
     .from('videos')
-    .select('id, title, status, thumbnail_r2_key, created_at')
+    .select(
+      // Name the FK: videos <-> video_versions has two (an unhinted embed errors).
+      'id, title, status, thumbnail_r2_key, created_at, video_versions!video_versions_video_id_fkey ( id )'
+    )
     .order('created_at', { ascending: false })
     .limit(50)
 
@@ -40,7 +45,8 @@ export default async function VideosPage() {
     )
   }
 
-  const list = (videos ?? []) as Video[]
+  // Hide empty drafts (cancelled or abandoned uploads); the purge only runs on production.
+  const list = ((videos ?? []) as unknown as Video[]).filter((v) => !isEmptyDraft(v))
 
   return (
     <main className="mx-auto max-w-[1360px] px-7 pb-16 pt-6">

@@ -9,6 +9,8 @@ interface UploadProgressProps {
   isMultipart?: boolean
   error: string | null
   onRetry: () => void
+  /** Cancels the in-flight upload. The button shows only while bytes are uploading. */
+  onCancel?: () => void
 }
 
 export function UploadProgress({
@@ -17,9 +19,12 @@ export function UploadProgress({
   isMultipart,
   error,
   onRetry,
+  onCancel,
 }: UploadProgressProps) {
   const isComplete = percent === 100 && !error
   const isQuotaError = isQuotaMessage(error)
+  // 100% is reported just before /complete starts, and /complete is not cancellable.
+  const canCancel = Boolean(onCancel) && !error && percent < 100
 
   return (
     <div className="rounded-xl border border-line bg-surface p-4">
@@ -86,6 +91,12 @@ export function UploadProgress({
 
       {!error && isMultipart && !isComplete && (
         <p className="mt-2.5 text-xs text-gray-600">Keep this tab open until it finishes</p>
+      )}
+
+      {canCancel && (
+        <Button type="button" variant="outline" size="sm" className="mt-3" onClick={onCancel}>
+          Cancel upload
+        </Button>
       )}
 
       {error && (
