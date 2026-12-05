@@ -7,12 +7,17 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import {
+  UploadCancelledError,
+  UploadHttpError,
   buildPresignBody,
+  createUploadRunGuard,
   formatWait,
   isQuotaMessage,
   parseRetryAfterSeconds,
   performUpload,
   presignErrorMessage,
+  putFileWithXhr,
+  withRetry,
 } from './upload-client'
 
 const QUOTA_MSG = 'Storage quota exceeded. Please upgrade your plan or delete unused videos.'
@@ -202,5 +207,347 @@ describe('buildPresignBody', () => {
       'fileName',
       'fileSizeBytes',
     ])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Cancel an upload in progress
+// ---------------------------------------------------------------------------
+
+class FakeXhr {
+  static last: FakeXhr | null = null
+  upload: { onprogress: ((e: unknown) => void) | null } = { onprogress: null }
+  onload: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onabort: (() => void) | null = null
+  status = 0
+  abortCalls = 0
+  open() {}
+  setRequestHeader() {}
+  send() {
+    FakeXhr.last = this
+  }
+  abort() {
+    this.abortCalls += 1
+    this.onabort?.()
+  }
+}
+
+function abortError(): Error {
+  const e = new Error('The operation was aborted')
+  e.name = 'AbortError'
+  return e
+}
+
+/** A fetch() stand-in whose pending request rejects like the real one when its signal aborts. */
+function hangUntilAborted(init?: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(abortError()))
+  })
+}
+
+describe('putFileWithXhr cancellation', () => {
+  const realXhr = (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest
+  beforeEach(() => {
+    FakeXhr.last = null
+    ;(globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = FakeXhr
+  })
+  afterEach(() => {
+    ;(globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = realXhr
+  })
+
+  it('aborting the signal calls xhr.abort() and rejects with UploadCancelledError', async () => {
+    const controller = new AbortController()
+    const pending = putFileWithXhr('https://r2.example/put', file, () => {}, controller.signal)
+    assert.ok(FakeXhr.last, 'the request was sent')
+    controller.abort()
+    await assert.rejects(pending, UploadCancelledError)
+    assert.equal(FakeXhr.last?.abortCalls, 1)
+  })
+
+  it('a signal that is already aborted rejects without sending', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    await assert.rejects(
+      putFileWithXhr('https://r2.example/put', file, () => {}, controller.signal),
+      UploadCancelledError
+    )
+    assert.equal(FakeXhr.last, null)
+  })
+})
+
+describe('withRetry cancellation', () => {
+  it('a pending backoff sleep ends immediately on abort', async () => {
+    const controller = new AbortController()
+    let attempts = 0
+    const run = withRetry(
+      async () => {
+        attempts++
+        throw new UploadHttpError('Network error during upload')
+      },
+      { sleep: () => new Promise<void>(() => {}), signal: controller.signal }
+    )
+    await new Promise((r) => setTimeout(r, 5))
+    controller.abort()
+    await assert.rejects(run, UploadCancelledError)
+    assert.equal(attempts, 1)
+  })
+})
+
+describe('performUpload cancellation', () => {
+  const bigFile = new File([new Uint8Array(10 * 1024 * 1024 + 10)], 'big.mp4', {
+    type: 'video/mp4',
+  })
+  const multipartPresign = {
+    videoId: 'vid-1',
+    r2Key: 'ag-1/vid-1/k.mp4',
+    multipart: true,
+    r2UploadId: 'up-1',
+    partCount: 2,
+    partUrls: [
+      { partNumber: 1, url: 'https://r2.example/p1' },
+      { partNumber: 2, url: 'https://r2.example/p2' },
+    ],
+  }
+  const singlePresign = {
+    videoId: 'vid-1',
+    r2Key: 'k',
+    multipart: false,
+    uploadUrl: 'https://r2.example/put',
+  }
+  let urls: string[] = []
+  let inits: Record<string, RequestInit | undefined> = {}
+
+  beforeEach(() => {
+    urls = []
+    inits = {}
+  })
+  afterEach(() => {
+    globalThis.fetch = realFetch
+  })
+
+  it('an already-aborted signal rejects before the presign request', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return jsonResponse(200, singlePresign)
+    }) as typeof fetch
+    const controller = new AbortController()
+    controller.abort()
+    await assert.rejects(
+      performUpload(file, { agencyId: 'ag-1', onProgress: () => {}, signal: controller.signal }),
+      UploadCancelledError
+    )
+    assert.deepEqual(urls, [])
+  })
+
+  it('aborting during presign rejects with UploadCancelledError', async () => {
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      hangUntilAborted(init)) as typeof fetch
+    const controller = new AbortController()
+    const run = performUpload(file, {
+      agencyId: 'ag-1',
+      onProgress: () => {},
+      signal: controller.signal,
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    controller.abort()
+    await assert.rejects(run, UploadCancelledError)
+  })
+
+  it('multipart: aborting mid part-PUT aborts that request, stops, calls abortMultipart once', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      urls.push(url)
+      inits[url] = init
+      if (url === '/api/videos/upload/presign') return jsonResponse(200, multipartPresign)
+      if (url === 'https://r2.example/p1') return hangUntilAborted(init)
+      return jsonResponse(200, { videoId: 'vid-1' })
+    }) as typeof fetch
+    const controller = new AbortController()
+    const aborted: string[][] = []
+    const run = performUpload(bigFile, {
+      agencyId: 'ag-1',
+      onProgress: () => {},
+      signal: controller.signal,
+      retry: { sleep: async () => {} },
+      abortMultipart: async (k, u) => void aborted.push([k, u]),
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    assert.ok(urls.includes('https://r2.example/p1'), 'part 1 is in flight')
+    controller.abort()
+    await assert.rejects(run, UploadCancelledError)
+    assert.equal(inits['https://r2.example/p1']?.signal?.aborted, true)
+    assert.equal(urls.filter((u) => u === 'https://r2.example/p1').length, 1, 'not retried')
+    assert.equal(urls.includes('https://r2.example/p2'), false, 'no further part PUT')
+    assert.equal(urls.includes('/api/videos/upload/multipart-url'), false)
+    assert.equal(urls.includes('/api/videos/upload/complete'), false)
+    assert.deepEqual(aborted, [['ag-1/vid-1/k.mp4', 'up-1']])
+  })
+
+  it('an abort after presign headers arrive but before the body is read is a cancel', async () => {
+    const controller = new AbortController()
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      const res = jsonResponse(200, singlePresign)
+      res.json = async () => {
+        controller.abort()
+        throw abortError()
+      }
+      return res
+    }) as typeof fetch
+    await assert.rejects(
+      performUpload(file, { agencyId: 'ag-1', onProgress: () => {}, signal: controller.signal }),
+      UploadCancelledError
+    )
+  })
+
+  it('same for a non-ok presign body: cancel, not the server message', async () => {
+    const controller = new AbortController()
+    globalThis.fetch = (async () => {
+      const res = jsonResponse(500, { error: 'boom' })
+      res.json = async () => {
+        controller.abort()
+        throw abortError()
+      }
+      return res
+    }) as typeof fetch
+    await assert.rejects(
+      performUpload(file, { agencyId: 'ag-1', onProgress: () => {}, signal: controller.signal }),
+      UploadCancelledError
+    )
+  })
+
+  it('multipart-url: abort while its body is read is a cancel, not retried', async () => {
+    const controller = new AbortController()
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      urls.push(url)
+      if (url === '/api/videos/upload/presign')
+        return jsonResponse(200, { ...multipartPresign, partUrls: [] })
+      const res = jsonResponse(200, { partUrls: [{ url: 'https://r2.example/p1' }] })
+      res.json = async () => {
+        controller.abort()
+        throw abortError()
+      }
+      return res
+    }) as typeof fetch
+    const aborted: string[][] = []
+    await assert.rejects(
+      performUpload(bigFile, {
+        agencyId: 'ag-1',
+        onProgress: () => {},
+        signal: controller.signal,
+        retry: { sleep: async () => {} },
+        abortMultipart: async (k, u) => void aborted.push([k, u]),
+      }),
+      UploadCancelledError
+    )
+    assert.equal(urls.filter((u) => u.endsWith('/multipart-url')).length, 1, 'not retried')
+    assert.equal(aborted.length, 1)
+  })
+
+  it('single PUT: cancelling rejects with UploadCancelledError and never calls complete', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return jsonResponse(200, singlePresign)
+    }) as typeof fetch
+    const controller = new AbortController()
+    const putSingle = (_url: string, _file: File, _p: unknown, signal?: AbortSignal) =>
+      new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new UploadCancelledError()))
+      })
+    const run = performUpload(file, {
+      agencyId: 'ag-1',
+      onProgress: () => {},
+      signal: controller.signal,
+      putSingle,
+      retry: { sleep: async () => {} },
+    })
+    await new Promise((r) => setTimeout(r, 5))
+    controller.abort()
+    await assert.rejects(run, UploadCancelledError)
+    assert.equal(urls.includes('/api/videos/upload/complete'), false)
+  })
+
+  it('an abort that lands after the PUT but before complete starts still cancels', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return jsonResponse(200, singlePresign)
+    }) as typeof fetch
+    const controller = new AbortController()
+    await assert.rejects(
+      performUpload(file, {
+        agencyId: 'ag-1',
+        onProgress: () => {},
+        signal: controller.signal,
+        putSingle: async () => controller.abort(),
+      }),
+      UploadCancelledError
+    )
+    assert.equal(urls.includes('/api/videos/upload/complete'), false)
+  })
+
+  it('/complete is never passed the signal: aborting once it has started does not abort it', async () => {
+    const controller = new AbortController()
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      urls.push(url)
+      inits[url] = init
+      if (url === '/api/videos/upload/presign') return jsonResponse(200, singlePresign)
+      controller.abort() // the user hits Cancel just as /complete is in flight
+      return jsonResponse(200, { videoId: 'vid-1' })
+    }) as typeof fetch
+    const id = await performUpload(file, {
+      agencyId: 'ag-1',
+      onProgress: () => {},
+      signal: controller.signal,
+      putSingle: async () => {},
+    })
+    assert.equal(id, 'vid-1')
+    assert.equal(inits['/api/videos/upload/complete']?.signal, undefined)
+  })
+})
+
+describe('createUploadRunGuard', () => {
+  it('cancel aborts the active run and marks it stale', () => {
+    const guard = createUploadRunGuard()
+    const run = guard.begin()
+    assert.equal(run.isCurrent(), true)
+    assert.equal(run.signal.aborted, false)
+    guard.cancel()
+    assert.equal(run.signal.aborted, true)
+    assert.equal(run.isCurrent(), false)
+  })
+
+  it('a newer run supersedes (and aborts) the previous one; the new run stays current', () => {
+    const guard = createUploadRunGuard()
+    const first = guard.begin()
+    const second = guard.begin()
+    assert.equal(first.isCurrent(), false)
+    assert.equal(first.signal.aborted, true)
+    assert.equal(second.isCurrent(), true)
+    assert.equal(second.signal.aborted, false)
+  })
+
+  it('cancel with no active run is a no-op', () => {
+    const guard = createUploadRunGuard()
+    assert.doesNotThrow(() => guard.cancel())
+  })
+})
+
+describe('createUploadRunGuard draft id', () => {
+  it('a stale run reports itself not current, so its onVideoId must be ignored', () => {
+    const guard = createUploadRunGuard()
+    const stale = guard.begin()
+    guard.cancel()
+    const fresh = guard.begin()
+    let draft: string | undefined
+    const report = (run: typeof stale, id: string) => {
+      if (run.isCurrent()) draft = id
+    }
+    report(stale, 'old')
+    assert.equal(draft, undefined)
+    report(fresh, 'new')
+    assert.equal(draft, 'new')
   })
 })

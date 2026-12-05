@@ -45,6 +45,15 @@ describe('next.config.js CSP directives', () => {
     )
   })
 
+  it('allowlists the R2 host in img-src (thumbnail redirect lands on a signed R2 URL)', () => {
+    const imgSrc = directive('img-src')
+    assert.ok(
+      imgSrc.includes(R2_HOST),
+      `img-src must include ${R2_HOST} or the thumbnail <img> is CSP-blocked after the 302`
+    )
+    assert.ok(imgSrc.includes("'self'") && imgSrc.includes('data:') && imgSrc.includes('blob:'))
+  })
+
   it("allows the same-origin service worker via worker-src 'self' only", () => {
     assert.equal(directive('worker-src'), "worker-src 'self'")
   })

@@ -10,7 +10,10 @@ const ALLOWED_CONTENT_TYPES = ['image/jpeg', 'image/png']
 const SIGNED_URL_EXPIRY_SECONDS = 900 // 15 minutes
 const THUMBNAIL_UPLOAD_RATE_LIMIT = 20 // max uploads per window
 const THUMBNAIL_UPLOAD_RATE_WINDOW = 3600 // 1 hour in seconds
-const THUMBNAIL_GET_RATE_LIMIT = 60 // max GET requests per window
+// A talent dashboard lists up to 100 rows and router.refresh() re-renders them, so 60 would 429
+// the tail of a big list. Responses are cached privately for 10 minutes (see GET), so real
+// traffic is far lower.
+const THUMBNAIL_GET_RATE_LIMIT = 300 // max GET requests per window
 const THUMBNAIL_GET_RATE_WINDOW = 60 // 1 minute in seconds
 
 /**
@@ -144,7 +147,10 @@ export async function POST(request: NextRequest, { params }: { params: { videoId
 /**
  * GET /api/videos/:videoId/thumbnail
  *
- * Returns a signed URL for the video's thumbnail, or null if none exists.
+ * Redirects (302) to a short-lived signed URL for the video's thumbnail so a plain
+ * `<img src="/api/videos/:id/thumbnail">` renders it. 404 when none exists. The bare R2 URL is
+ * never exposed: the redirect target is always a signed URL that expires after
+ * SIGNED_URL_EXPIRY_SECONDS.
  */
 export async function GET(_request: NextRequest, { params }: { params: { videoId: string } }) {
   const { videoId } = params
@@ -171,7 +177,7 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 })
   }
 
-  // Rate limit: 60 thumbnail reads per user per minute
+  // Rate limit: 300 thumbnail reads per user per minute
   const rl = await checkRateLimit(
     `thumbnail:get:user:${user.id}`,
     THUMBNAIL_GET_RATE_LIMIT,
@@ -185,7 +191,7 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
 
   const { data: video, error: videoError } = await admin
     .from('videos')
-    .select('id, agency_id, thumbnail_r2_key')
+    .select('id, agency_id, talent_id, thumbnail_r2_key')
     .eq('id', videoId)
     .single()
 
@@ -196,8 +202,13 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
   const membership = await requireMembership(admin, user.id, video.agency_id)
   if (membership instanceof NextResponse) return membership
 
+  // Talent can only see their own videos' thumbnails (same rule as playback-url).
+  if (membership.role === 'talent' && video.talent_id !== user.id) {
+    return NextResponse.json({ error: 'Access denied' }, { status: 403 })
+  }
+
   if (!video.thumbnail_r2_key) {
-    return NextResponse.json({ url: null })
+    return NextResponse.json({ error: 'No thumbnail' }, { status: 404 })
   }
 
   let signedUrl: string
@@ -214,8 +225,10 @@ export async function GET(_request: NextRequest, { params }: { params: { videoId
     return NextResponse.json({ error: 'Failed to generate thumbnail URL' }, { status: 500 })
   }
 
-  return NextResponse.json({
-    url: signedUrl,
-    expiresIn: SIGNED_URL_EXPIRY_SECONDS,
+  // Cache for less than the signed URL's lifetime (900s), so a cached redirect never points at
+  // an expired URL, and an <img> render is not one API hit each. `private`: it is per-user.
+  return NextResponse.redirect(signedUrl, {
+    status: 302,
+    headers: { 'Cache-Control': 'private, max-age=600' },
   })
 }

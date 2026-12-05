@@ -6,6 +6,7 @@
 // React is imported for the tsx test runner's classic JSX transform (renderToStaticMarkup tests).
 import React from 'react'
 import Link from 'next/link'
+import { Film } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import type { TalentVideo } from '@/lib/talent-dashboard'
@@ -31,15 +32,18 @@ export function TrackerRow({ video }: { video: TalentVideo }) {
       data-testid="tracker-row"
       className="relative grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4 gap-y-3 border-b border-line px-4 py-3.5 last:border-b-0 hover:bg-background md:grid-cols-[132px_minmax(0,1fr)_minmax(0,480px)_150px] md:gap-5"
     >
-      <div className="relative aspect-video overflow-hidden rounded-lg bg-stage">
+      <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-stage">
         {video.thumbnail_r2_key ? (
+          // ?v= busts the browser cache when a new version overwrites the same thumbnail key.
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={`/api/videos/${video.id}/thumbnail`}
+            src={`/api/videos/${video.id}/thumbnail?v=${video.latest_version}`}
             alt=""
             className="h-full w-full object-cover"
           />
-        ) : null}
+        ) : (
+          <Film aria-hidden="true" className="h-5 w-5 text-white/40" />
+        )}
         <span className="absolute left-1.5 top-1.5 rounded bg-black/55 px-1.5 py-px font-mono text-[10.5px] text-white">
           v{video.latest_version}
         </span>

@@ -253,6 +253,25 @@ describe('getAgencyVideos — data transformation', async () => {
     assert.equal(data[0]?.latest_version, 2)
   })
 
+  it('hides an empty draft (no versions) but keeps a draft that has a version', async () => {
+    const { getAgencyVideos } = await import('./dashboard')
+    const emptyDraft = { ...sampleVideoRow, id: 'v-empty', status: 'draft', video_versions: [] }
+    const draftWithVersion = {
+      ...sampleVideoRow,
+      id: 'v-draft',
+      status: 'draft',
+      video_versions: [{ version_number: 1, created_at: '2026-01-01T00:00:00Z' }],
+    }
+    const { supabase } = makeQueryStub([emptyDraft, draftWithVersion, sampleVideoRow], [])
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data } = await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
+    assert.deepEqual(
+      data.map((v) => v.id),
+      ['v-draft', 'v1']
+    )
+  })
+
   it('returns comment_count 0 when no comments exist', async () => {
     const { getAgencyVideos } = await import('./dashboard')
     const { supabase } = makeQueryStub([sampleVideoRow], [])
@@ -326,5 +345,16 @@ describe('getAgencyVideos — seen_by (S5-FLOW-009)', async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await getAgencyVideos({ supabase: supabase as any, agency_ids: ['ag1'] })
     assert.equal(rpcCalls.length, 0)
+  })
+})
+
+describe('isEmptyDraft', async () => {
+  it('is true only for a draft with no versions', async () => {
+    const { isEmptyDraft } = await import('./dashboard')
+    assert.equal(isEmptyDraft({ status: 'draft', video_versions: [] }), true)
+    assert.equal(isEmptyDraft({ status: 'draft', video_versions: null }), true)
+    assert.equal(isEmptyDraft({ status: 'draft' }), true)
+    assert.equal(isEmptyDraft({ status: 'draft', video_versions: [{ id: 'x' }] }), false)
+    assert.equal(isEmptyDraft({ status: 'in_review', video_versions: [] }), false)
   })
 })

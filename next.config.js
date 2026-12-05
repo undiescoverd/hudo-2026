@@ -16,7 +16,8 @@ const CSP_DIRECTIVES = [
   // so a future tightening of script-src can't silently kill the PWA.
   "worker-src 'self'",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.sentry.io https://*.i.posthog.com https://*.posthog.com https://*.r2.cloudflarestorage.com",
-  "img-src 'self' data: blob:",
+  // R2: /api/videos/:id/thumbnail 302-redirects to a signed R2 URL.
+  "img-src 'self' data: blob: https://*.r2.cloudflarestorage.com",
   "media-src 'self' blob: https://*.r2.cloudflarestorage.com",
   "frame-src 'self'",
   "font-src 'self'",

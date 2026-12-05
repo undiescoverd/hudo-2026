@@ -16,6 +16,7 @@
 
 import React, { useState } from 'react'
 import Link from 'next/link'
+import { Film } from 'lucide-react'
 import { StatusPill } from '@/components/ui/status-pill'
 import type { AgencyVideoRow } from '@/lib/dashboard'
 import type { VideoStatus } from '@/lib/video-status'
@@ -121,14 +122,17 @@ export function NeedsYouStrip({
             className="flex min-w-0 flex-col rounded-[10px] bg-surface p-2 pb-3 shadow-[inset_0_0_0_1px_var(--line)] hover:shadow-[inset_0_0_0_1px_var(--faint)]"
           >
             <Link href={`/videos/${v.id}`} className="flex min-w-0 flex-col">
-              <span className="relative block aspect-video overflow-hidden rounded-lg bg-stage">
-                {v.thumbnail_r2_key && (
+              <span className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg bg-stage">
+                {v.thumbnail_r2_key ? (
+                  // ?v= busts the browser cache when a new version overwrites the same key.
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={`/api/videos/${v.id}/thumbnail`}
+                    src={`/api/videos/${v.id}/thumbnail?v=${v.latest_version}`}
                     alt=""
                     className="h-full w-full object-cover"
                   />
+                ) : (
+                  <Film aria-hidden="true" className="h-5 w-5 text-white/40" />
                 )}
                 <span className="absolute left-1.5 top-1.5 rounded bg-black/55 px-1.5 font-mono text-[10.5px] text-white">
                   v{v.latest_version}
