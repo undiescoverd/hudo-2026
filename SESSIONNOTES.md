@@ -1128,7 +1128,7 @@ See CLAUDE.md → "SESSIONNOTES.md log".
 
 - **Task:** docs/superpowers/plans/2026-12-05-talent-walk-fixes.md Tasks 4 and 5 (PR `chore/upload-cancel-thumbnail`).
 - **Models:** planner=opus, executor=sonnet, review=sonnet + hudo-security-reviewer
-- **Outcome:** partial (built, reviewed, PR open; live checks pending)
+- **Outcome:** done. PR #285 merged (e77be6c) after live checks.
 - **Notes:**
   - First merge round done: #279–#284, then #276 and #277. `0034_seen_by_rpc.sql` (from #277) applied to dev and staging with `scripts/db-push.sh` after the merge. A fresh dry-run on both reports up to date.
   - Cancel: `AbortSignal` reaches presign, `multipart-url`, part PUTs and the retry sleep, never `/complete`. `createUploadRunGuard` stops a cancelled run from touching a newer run's state. Empty drafts stay in the DB (no new delete path) and are hidden by `isEmptyDraft` on the agent dashboard and `/videos`.
@@ -1136,4 +1136,5 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Security review found the thumbnail GET did not scope talent to their own videos (it only checked membership). Fixed to match `playback-url`.
   - Review also found an abort landing during a response-body read surfaced as a DOMException instead of `UploadCancelledError`, and an unguarded `onVideoId` could write a cancelled draft id into a newer run. Both fixed.
   - Known trade-offs: the empty-draft filter runs after `.range()`, so a page can return fewer rows than the limit; a new version can show the old frame for up to ~10 min via the cached 302; the thumbnail POST limit is 20 per hour per user.
+  - Live checks (localhost:3000 against hudo-dev, as talent, throttled R2 PUT): Cancel with the PUT in flight returns to the picker with no error text; the multipart abort route returned 200; no cancelled draft appears on the dashboard; an upload then completed, the thumbnail POST fired, the dashboard `<img>` loaded (320px wide), the GET returned 302 with `private, max-age=600`, and there were 0 CSP violations. Preview could not be used for uploads (R2 CORS, see the Failure Log entry dated 2026-12-06).
 - **Gotcha (if any):** `scripts/db-push.sh` reads the gitignored `.env.*` files, so run it from the main checkout, not a fresh worktree. A `sed -i -e` without a backup suffix fails on macOS and, inside an `&&` chain with `;`, lets `git add` and `rebase --continue` commit conflict markers: use python for conflict resolution and grep for markers before `git add`.
