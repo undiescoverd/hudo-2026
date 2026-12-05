@@ -111,5 +111,7 @@
   }
   body {
     @apply bg-background font-sans text-foreground;
+    /* Room for the fixed cookie banner while it shows (set by CookieConsentBanner). */
+    padding-bottom: var(--consent-banner-h, 0px);
   }
 }

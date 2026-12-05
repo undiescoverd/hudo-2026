@@ -20,7 +20,7 @@ export function TalentTabBar({ role }: { role: string }) {
       <div aria-hidden="true" className="h-[calc(3.5rem+env(safe-area-inset-bottom))] md:hidden" />
       <nav
         aria-label="Primary"
-        className="fixed bottom-0 left-0 right-0 z-30 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
+        className="fixed bottom-[var(--consent-banner-h,0px)] left-0 right-0 z-30 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         <ul className="flex">
           {TABS.map(({ label, href, Icon }) => {

@@ -36,7 +36,8 @@ describe('TalentTabBar', () => {
   it('is a labelled primary nav, fixed to the bottom and hidden from md up', async () => {
     const html = await render('/dashboard')
     assert.match(html, /<nav aria-label="Primary"/)
-    assert.match(html, /fixed bottom-0/)
+    // Sits above the cookie banner while it shows (--consent-banner-h), else at the very bottom.
+    assert.match(html, /fixed bottom-\[var\(--consent-banner-h,0px\)\]/)
     assert.match(html, /md:hidden/)
     assert.match(html, /safe-area-inset-bottom/)
   })
