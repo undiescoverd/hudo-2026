@@ -110,3 +110,22 @@ export async function getUserBillingAccess(
   const levels = ((data ?? []) as BillingMembership[]).map(getBillingAccess)
   return { hasAccess: levels.some((l) => l !== null), isDelegate: levels.includes('delegate') }
 }
+
+/**
+ * What /settings/billing should do. The role check comes BEFORE the flag-off
+ * placeholder, so a talent or agent is sent to /dashboard and never sees it.
+ */
+export type BillingPageOutcome<T extends BillingMembership> =
+  | { kind: 'redirect'; to: '/dashboard' }
+  | { kind: 'placeholder' }
+  | { kind: 'show'; membership: T }
+
+export function billingPageOutcome<T extends BillingMembership>(
+  candidates: T[],
+  billingEnabled: boolean
+): BillingPageOutcome<T> {
+  const membership = pickBillingMembership(candidates)
+  if (!membership) return { kind: 'redirect', to: '/dashboard' }
+  if (!billingEnabled) return { kind: 'placeholder' }
+  return { kind: 'show', membership }
+}
