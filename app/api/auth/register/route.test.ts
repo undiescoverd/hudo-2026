@@ -87,7 +87,7 @@ let noticeLimited = false
 let noticeHits = new Map<string, number>()
 let noticeStateful = false
 let resendStatus = 200
-let resendCalls: { body: Record<string, unknown> }[] = []
+let resendCalls: { method: string; pathname: string; body: Record<string, unknown> }[] = []
 let handlers: { slug: Handler; signup: Handler; rpc: Handler; del: Handler; users: Handler }
 let POST: (req: NextRequest) => Promise<Response>
 
@@ -128,7 +128,8 @@ function installFetch() {
       // Match the notice cap by the exact key the route builds for the default test address
       // (hashed, lowercased), so the stub follows the real key shape rather than a substring.
       const noticeKey = noticeLimitKey(DEFAULT_EMAIL)
-      const isNoticeKey = JSON.stringify(body).includes(noticeKey)
+      // Upstash sends ["incr", key] (or a pipeline of such arrays): compare the exact element.
+      const isNoticeKey = (Array.isArray(body) ? body.flat(2) : []).includes(noticeKey)
       const n = Array.isArray(body) ? body.length : 1
       let result: number
       if (isNoticeKey && noticeStateful) {
@@ -144,7 +145,7 @@ function installFetch() {
       return Response.json(Array.isArray(body) ? items : items[0])
     }
     if (url.origin === 'https://api.resend.com') {
-      resendCalls.push({ body: body as Record<string, unknown> })
+      resendCalls.push({ method, pathname: url.pathname, body: body as Record<string, unknown> })
       return resendStatus === 200
         ? Response.json({ id: 'email-id' })
         : Response.json({ name: 'application_error', message: 'boom' }, { status: resendStatus })
@@ -354,6 +355,8 @@ describe('register handler — agency + owner at sign-up', () => {
       const res = await POST(req({ email: 'Jane@Stellar.Test' }))
       assert.equal(res.status, 200)
       assert.equal(resendCalls.length, 1)
+      assert.equal(resendCalls[0].method, 'POST')
+      assert.equal(resendCalls[0].pathname, '/emails')
       const sent = resendCalls[0].body
       assert.deepEqual(sent.to, ['Jane@Stellar.Test'])
       assert.equal(sent.from, 'noreply@hudoapp.register.test')

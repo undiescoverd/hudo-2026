@@ -139,6 +139,9 @@ export async function POST(request: NextRequest) {
   })
 
   if (error) {
+    // Note: with email confirmation OFF (local dev only), Supabase reports an existing address
+    // here as "user already registered", so that case answers 400 and differs from a fresh
+    // sign-up. Production has confirmation on, where it arrives as the empty-identities case below.
     console.error('[register] auth.signUp failed:', error.message)
     return NextResponse.json({ error: 'Registration failed. Please try again.' }, { status: 400 })
   }
