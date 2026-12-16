@@ -1145,6 +1145,7 @@ See CLAUDE.md → "SESSIONNOTES.md log".
 - **Outcome:** done, PR open. Not live-checked: needs one existing and one new address on a Preview, confirmed in Resend → Emails.
 - **Notes:**
   - **Behaviour:** `/api/auth/register` already answered an existing, confirmed address like a fresh sign-up. It now also emails that address (sign-in and reset links). The response itself is unchanged. Only the empty-`identities` branch sends; an unconfirmed repeat gets Supabase's own re-sent confirmation, so no extra mail.
+  - **Links:** both are bare paths on the configured origin (`/auth/signin`, `/auth/forgot-password`), with no token or per-user secret in the query string; a test pins that.
   - **Controls:** one notice per address per hour (Redis key is a SHA-256 of the lowercased address), the send is awaited with a 4 s bound and never throws or logs the address, and the template takes only two trusted URLs (never `fullName`/`agencyName`, which come from the registrant, not the address's owner).
   - **Security review fixes:** the links use `getSiteOrigin()` without the request, so a spoofed Host header can never reach the email; the unconfirmed-repeat return is padded too; the floor has up to 800 ms of jitter.
   - **Known limits (reviewer findings, accepted):** timing is reduced, not closed, because a real sign-up's duration is variable and unbounded above. A failed send still uses up that address's hourly cap (fails closed). The 1.5 s floor is an estimate; tune it from a Preview timing sample.

@@ -9,10 +9,7 @@
 
 import { validatePassword } from '../../../../lib/auth-validation'
 import { AUTH_RATE_LIMIT, AUTH_RATE_WINDOW } from '../../../../lib/rate-limit'
-import {
-  NEUTRAL_RESPONSE_FLOOR_MS,
-  NOTICE_LIMIT_KEY_PREFIX,
-} from '../../../../lib/existing-account-notice'
+import { NEUTRAL_RESPONSE_FLOOR_MS, noticeLimitKey } from '../../../../lib/existing-account-notice'
 import assert from 'node:assert/strict'
 import { afterEach, before, describe, it } from 'node:test'
 import { randomBytes } from 'node:crypto'
@@ -81,11 +78,14 @@ type Handler = (url: URL, init: RequestInit) => { status: number; body?: unknown
 const SB = 'https://sb.register.test'
 const REDIS = 'https://redis.register.test'
 const USER_ID = '11111111-2222-4333-8444-555555555555'
+const DEFAULT_EMAIL = 'jane@stellar.test'
 const realFetch = globalThis.fetch
 
 let calls: { method: string; url: URL; body: unknown }[] = []
 let rateLimited = false
 let noticeLimited = false
+let noticeHits = new Map<string, number>()
+let noticeStateful = false
 let resendStatus = 200
 let resendCalls: { body: Record<string, unknown> }[] = []
 let handlers: { slug: Handler; signup: Handler; rpc: Handler; del: Handler; users: Handler }
@@ -125,10 +125,22 @@ function installFetch() {
     if (url.origin === REDIS) {
       // INCR returns 1 (allowed) or 99 (over the limit). The per-address notice cap can be
       // exhausted on its own without tripping the register limiter.
-      const isNoticeKey = JSON.stringify(body).includes(NOTICE_LIMIT_KEY_PREFIX)
-      const over = isNoticeKey ? noticeLimited : rateLimited
+      // Match the notice cap by the exact key the route builds for the default test address
+      // (hashed, lowercased), so the stub follows the real key shape rather than a substring.
+      const noticeKey = noticeLimitKey(DEFAULT_EMAIL)
+      const isNoticeKey = JSON.stringify(body).includes(noticeKey)
       const n = Array.isArray(body) ? body.length : 1
-      const items = Array.from({ length: n }, () => ({ result: over ? 99 : 1 }))
+      let result: number
+      if (isNoticeKey && noticeStateful) {
+        // Behave like a real INCR counter so a second request in the window sees the cap.
+        const hits = (noticeHits.get(noticeKey) ?? 0) + 1
+        noticeHits.set(noticeKey, hits)
+        result = hits
+      } else {
+        const over = isNoticeKey ? noticeLimited : rateLimited
+        result = over ? 99 : 1
+      }
+      const items = Array.from({ length: n }, () => ({ result }))
       return Response.json(Array.isArray(body) ? items : items[0])
     }
     if (url.origin === 'https://api.resend.com') {
@@ -158,7 +170,7 @@ function req(overrides: Record<string, unknown> = {}) {
   const body = {
     fullName: 'Jane Owner',
     agencyName: 'Stellar Talent',
-    email: 'jane@stellar.test',
+    email: DEFAULT_EMAIL,
     password: `Aa1!${randomBytes(12).toString('hex')}`,
     ...overrides,
   }
@@ -192,6 +204,8 @@ describe('register handler — agency + owner at sign-up', () => {
     calls = []
     rateLimited = false
     noticeLimited = false
+    noticeStateful = false
+    noticeHits = new Map()
     resendStatus = 200
     resendCalls = []
     freshHandlers()
@@ -369,6 +383,30 @@ describe('register handler — agency + owner at sign-up', () => {
       assert.equal(resendCalls.length, 1)
       const blob = JSON.stringify(resendCalls[0].body)
       assert.doesNotMatch(blob, /Evil/i)
+    })
+
+    it('sends exactly one email for two attempts in the same window (real counter)', async () => {
+      setup()
+      handlers.signup = EXISTING
+      noticeStateful = true
+      const first = await POST(req())
+      const second = await POST(req({ email: 'JANE@stellar.test' })) // same mailbox, other case
+      assert.equal(first.status, 200)
+      assert.equal(second.status, 200)
+      assert.deepEqual(await first.json(), await second.json())
+      assert.equal(resendCalls.length, 1)
+    })
+
+    it('links are bare paths on the configured origin: no token or query string', async () => {
+      setup()
+      handlers.signup = EXISTING
+      await POST(req())
+      const html = String(resendCalls[0].body.html)
+      const hrefs = [...html.matchAll(/href="([^"]+)"/g)].map((m) => m[1])
+      assert.deepEqual(hrefs.sort(), [
+        'https://app.register.test/auth/forgot-password',
+        'https://app.register.test/auth/signin',
+      ])
     })
 
     it('sends nothing once the per-address cap is used, and still answers the same', async () => {
