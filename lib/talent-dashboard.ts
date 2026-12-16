@@ -28,11 +28,14 @@ export type TalentVideo = {
   created_at: string
   latest_version: number
   unread_count: number
+  /** Owning agency's name, set only when the talent belongs to more than one agency. */
+  agency_name?: string | null
 }
 
 export type GetTalentVideosParams = {
   supabase: SupabaseClient
   user_id: string
+  /** Must be the caller's memberships from getCurrentUserRole, never request input. */
   agency_ids: string[]
 }
 
@@ -43,6 +46,7 @@ type VideoRow = {
   thumbnail_r2_key: string | null
   created_at: string
   video_versions: Array<{ id: string; version_number: number }>
+  agencies?: { name: string } | null
 }
 
 type CommentReadRow = {
@@ -86,7 +90,8 @@ export async function getTalentVideos({
       status,
       thumbnail_r2_key,
       created_at,
-      video_versions!video_versions_video_id_fkey ( id, version_number )
+      video_versions!video_versions_video_id_fkey ( id, version_number ),
+      agencies!videos_agency_id_fkey ( name )
     `
     )
     .eq('talent_id', user_id)
@@ -99,8 +104,11 @@ export async function getTalentVideos({
     return { data: [], error: 'Unable to load videos right now.' }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Supabase generic return
-  const rows = (videoRows ?? []) as unknown as VideoRow[]
+  // video_versions is a one-to-many embed (array). A draft with no versions was
+  // never uploaded to, so it is hidden (talent uploads always auto-submit).
+  const rows = ((videoRows ?? []) as unknown as VideoRow[]).filter(
+    (r) => !(r.status === 'draft' && (r.video_versions ?? []).length === 0)
+  )
 
   if (rows.length === 0) {
     return { data: [], error: null }
@@ -160,12 +168,14 @@ export async function getTalentVideos({
     const timestamps = commentTimestamps.get(row.id) ?? []
 
     let unread_count: number
-    if (!lastSeenAt) {
-      // No read marker → all comments are unread
+    const seenMs = lastSeenAt ? Date.parse(lastSeenAt) : NaN
+    if (Number.isNaN(seenMs)) {
+      // No (or unparseable) read marker → all comments are unread
       unread_count = timestamps.length
     } else {
-      // Count comments created after the last_seen_at marker
-      unread_count = timestamps.filter((ts) => ts > lastSeenAt).length
+      // Compare as instants, not strings: Postgres trims trailing fractional
+      // zeros, so ISO strings within the same second can sort wrongly.
+      unread_count = timestamps.filter((ts) => Date.parse(ts) > seenMs).length
     }
 
     return {
@@ -176,6 +186,7 @@ export async function getTalentVideos({
       created_at: row.created_at,
       latest_version: latestVersion,
       unread_count,
+      agency_name: agency_ids.length > 1 ? (row.agencies?.name ?? null) : null,
     }
   })
 

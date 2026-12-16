@@ -116,6 +116,27 @@ describe('VideoPage — source invariants', () => {
     assert.match(source, /<CommentPanel[\s\S]*?onOptimisticInsert=\{handleCommentInsert\}/)
     assert.match(source, /<CommentPanel[\s\S]*?onOptimisticRollback=\{handleCommentRollback\}/)
   })
+  it('shows the "Upload new version" link only to the owning talent (S5-NAV-006)', () => {
+    assert.match(
+      source,
+      /const canUploadNewVersion = role === 'talent' && userId !== null && videoRow\?\.talentId === userId/
+    )
+    assert.match(source, /<VideoPageBar[\s\S]*?canUploadNewVersion=\{canUploadNewVersion\}/)
+    // The old agencyId gate also admitted every non-talent member.
+    assert.doesNotMatch(source, /\{agencyId && \(\s*<Link/)
+  })
+
+  it('starts with no active version so VersionSelector auto-selects the newest after a redirect', () => {
+    assert.match(source, /useState<string \| null>\(null\)/)
+    const selector = fs.readFileSync(
+      path.resolve(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../../components/versions/VersionSelector.tsx'
+      ),
+      'utf8'
+    )
+    assert.match(selector, /!activeVersionId && [\w.]+\.length > 0/)
+  })
 })
 
 describe('VideoPage — comment actions wiring (S4-REVIEW-002)', () => {
@@ -144,5 +165,37 @@ describe('VideoPage — comment actions wiring (S4-REVIEW-002)', () => {
     assert.match(source, /<CommentPanel[\s\S]*?onEditComment=\{editComment\}/)
     assert.match(source, /<CommentPanel[\s\S]*?onDeleteComment=\{deleteComment\}/)
     assert.match(source, /resolveComment,\s*editComment,\s*deleteComment,\s*\} = useVideoComments/)
+  })
+})
+
+describe('VideoPage — talent resubmit prompt (S4-REVIEW-003)', () => {
+  let source: string
+
+  before(() => {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url))
+    source = fs.readFileSync(path.resolve(currentDir, 'page.tsx'), 'utf8')
+  })
+
+  it('reads only id + status + talent_id via the RLS client (no admin client, no new route)', () => {
+    assert.match(source, /\.from\('videos'\)\s*\.select\('id, status, talent_id'\)/)
+    assert.doesNotMatch(source, /supabase-admin|createAdminClient/)
+  })
+
+  it('shows the prompt only for changes_requested AND role talent AND the owning talent', () => {
+    const m = source.match(/const needsResubmit =([\s\S]*?)\n\n/)
+    assert.ok(m, 'needsResubmit must be defined')
+    assert.match(m![1], /status === 'changes_requested'/)
+    assert.match(m![1], /role === 'talent'/)
+    assert.match(m![1], /videoRow\.talentId === userId/)
+  })
+
+  it('renders the banner only when needsResubmit and passes it to the bar (rendering is tested in VideoPageBar.test)', () => {
+    assert.match(source, /\{needsResubmit && <ResubmitBanner \/>\}/)
+    assert.match(source, /<VideoPageBar[\s\S]*?needsResubmit=\{needsResubmit\}/)
+  })
+
+  it('refreshes the status on live video events', () => {
+    assert.match(source, /onChange=\{refreshLive\}/)
+    assert.match(source, /const refreshLive[\s\S]*?fetchVideoRow\(\)/)
   })
 })

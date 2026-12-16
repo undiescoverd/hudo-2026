@@ -40,12 +40,13 @@ describe('upload page — wiring (B1/B2)', () => {
 
   it('holds the first presign videoId in a ref and clears it on "Choose different file"', () => {
     assert.match(source, /draftVideoIdRef/)
-    assert.equal((source.match(/draftVideoIdRef\.current = undefined/g) ?? []).length >= 2, true)
+    assert.equal(
+      (source.match(/draftVideoIdRef\.current = targetVideoId/g) ?? []).length >= 2,
+      true
+    )
   })
 
-  it('sends talentId only for agent-class roles and requires a talent pick', () => {
-    assert.match(source, /talentId: needsTalent \? talentId : undefined/)
-    assert.match(source, /needsTalent && !talentId/)
-    assert.match(source, /Invite a talent to this agency before uploading/)
+  it('never sends a talentId or shows a talent picker (agents never upload, S5-NAV-006)', () => {
+    assert.doesNotMatch(source, /talentId|needsTalent|Invite a talent/)
   })
 })

@@ -1,4 +1,7 @@
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
+import { videosListRedirectFor } from '@/lib/landing'
+import { isEmptyDraft } from '@/lib/dashboard'
 import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { getCurrentUserRole } from '@/lib/auth-helpers'
 import { StatusBadge } from '@/lib/video-status'
@@ -10,6 +13,7 @@ type Video = {
   status: string
   thumbnail_r2_key: string | null
   created_at: string
+  video_versions: { id: string }[] | null
 }
 
 export default async function VideosPage() {
@@ -18,31 +22,39 @@ export default async function VideosPage() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
   )
 
-  const { agency_ids } = await getCurrentUserRole(supabase)
+  const { role, agency_ids } = await getCurrentUserRole(supabase)
+
+  // Talent have no agency-wide list; their home is the dashboard (exact /videos only).
+  const home = videosListRedirectFor(role)
+  if (home) redirect(home)
 
   const { data: videos, error } = await supabase
     .from('videos')
-    .select('id, title, status, thumbnail_r2_key, created_at')
+    .select(
+      // Name the FK: videos <-> video_versions has two (an unhinted embed errors).
+      'id, title, status, thumbnail_r2_key, created_at, video_versions!video_versions_video_id_fkey ( id )'
+    )
     .order('created_at', { ascending: false })
     .limit(50)
 
   if (error) {
     return (
-      <main className="max-w-7xl mx-auto px-4 py-8">
+      <main className="mx-auto max-w-[1360px] px-7 pb-16 pt-6">
         <p className="text-sm text-destructive">Failed to load videos.</p>
       </main>
     )
   }
 
-  const list = (videos ?? []) as Video[]
+  // Hide empty drafts (cancelled or abandoned uploads); the purge only runs on production.
+  const list = ((videos ?? []) as unknown as Video[]).filter((v) => !isEmptyDraft(v))
 
   return (
-    <main className="max-w-7xl mx-auto px-4 py-8">
+    <main className="mx-auto max-w-[1360px] px-7 pb-16 pt-6">
       {agency_ids.map((id) => (
         <VideoStatusLive key={id} agencyId={id} />
       ))}
 
-      <h1 className="text-2xl font-semibold mb-6">Videos</h1>
+      <h1 className="mb-6 text-[26px] font-semibold leading-tight tracking-[-0.03em]">Videos</h1>
 
       {list.length === 0 ? (
         <p className="text-sm text-muted-foreground">No videos yet.</p>
@@ -52,9 +64,9 @@ export default async function VideosPage() {
             <Link
               key={video.id}
               href={`/videos/${video.id}`}
-              className="group block border rounded-lg overflow-hidden hover:border-foreground/30 transition-colors"
+              className="group block overflow-hidden rounded-[10px] bg-surface shadow-[inset_0_0_0_1px_var(--line)] transition-shadow hover:shadow-[inset_0_0_0_1px_var(--faint)]"
             >
-              <div className="aspect-video bg-muted flex items-center justify-center">
+              <div className="aspect-video bg-stage flex items-center justify-center">
                 {video.thumbnail_r2_key ? (
                   <img
                     src={`/api/videos/${video.id}/thumbnail`}
@@ -62,7 +74,7 @@ export default async function VideosPage() {
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <span className="text-muted-foreground text-xs">No thumbnail</span>
+                  <span className="text-xs text-white/60">No thumbnail</span>
                 )}
               </div>
 

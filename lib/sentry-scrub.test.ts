@@ -54,6 +54,27 @@ describe('lib/sentry-scrub — redactSecretUrl', () => {
     )
   })
 
+  it('redacts the email param (PII on /auth/signin?email=...)', () => {
+    assert.equal(
+      redactSecretUrl(
+        'https://hudo.app/auth/signin?email=talent%40example.com&redirect=/dashboard'
+      ),
+      'https://hudo.app/auth/signin?email=[redacted]&redirect=/dashboard'
+    )
+    assert.equal(
+      redactSecretUrl('https://hudo.app/auth/signin?redirect=/dashboard&email=a%40b.co'),
+      'https://hudo.app/auth/signin?redirect=/dashboard&email=[redacted]'
+    )
+  })
+
+  it('scrubSentryEvent redacts the email in request.url', () => {
+    const ev = { request: { url: 'https://hudo.app/auth/signin?email=a%40b.co' } }
+    assert.equal(
+      scrubSentryEvent(ev)?.request?.url,
+      'https://hudo.app/auth/signin?email=[redacted]'
+    )
+  })
+
   it('redacts the Supabase PKCE code param (/auth/callback?code=...)', () => {
     assert.equal(
       redactSecretUrl('https://hudo.app/auth/callback?code=pkce-single-use-auth-code'),

@@ -45,6 +45,15 @@ describe('next.config.js CSP directives', () => {
     )
   })
 
+  it('allowlists the R2 host in img-src (thumbnail redirect lands on a signed R2 URL)', () => {
+    const imgSrc = directive('img-src')
+    assert.ok(
+      imgSrc.includes(R2_HOST),
+      `img-src must include ${R2_HOST} or the thumbnail <img> is CSP-blocked after the 302`
+    )
+    assert.ok(imgSrc.includes("'self'") && imgSrc.includes('data:') && imgSrc.includes('blob:'))
+  })
+
   it("allows the same-origin service worker via worker-src 'self' only", () => {
     assert.equal(directive('worker-src'), "worker-src 'self'")
   })
@@ -53,5 +62,36 @@ describe('next.config.js CSP directives', () => {
     const mediaSrc = directive('media-src')
     assert.ok(mediaSrc.includes("'self'"))
     assert.ok(mediaSrc.includes('blob:'))
+  })
+})
+
+describe('next.config.js distDir', () => {
+  const CONFIG_PATH = require.resolve('./next.config.js')
+
+  function loadDistDir(envValue: string | undefined): string | undefined {
+    const previous = process.env.NEXT_DIST_DIR
+    if (envValue === undefined) delete process.env.NEXT_DIST_DIR
+    else process.env.NEXT_DIST_DIR = envValue
+    delete require.cache[CONFIG_PATH]
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      return (require('./next.config.js') as { distDir?: string }).distDir
+    } finally {
+      if (previous === undefined) delete process.env.NEXT_DIST_DIR
+      else process.env.NEXT_DIST_DIR = previous
+      delete require.cache[CONFIG_PATH]
+    }
+  }
+
+  it('defaults to .next when NEXT_DIST_DIR is unset (Vercel and dev rely on it)', () => {
+    assert.equal(loadDistDir(undefined), '.next')
+  })
+
+  it('uses NEXT_DIST_DIR when set, so the pre-push build never touches the dev .next', () => {
+    assert.equal(loadDistDir('.next-prepush'), '.next-prepush')
+  })
+
+  it('treats an empty NEXT_DIST_DIR as unset', () => {
+    assert.equal(loadDistDir(''), '.next')
   })
 })

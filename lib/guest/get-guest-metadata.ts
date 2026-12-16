@@ -1,31 +1,22 @@
 import { verifyGuestToken } from '@/lib/guest-tokens'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { agencyAllowsGuestLinks } from '@/lib/guest/agency-entitlement'
 
 /**
  * GuestMetadata — shape returned to callers (page + API route).
  * Never includes r2_key, agency_id, token_hash, or any internal pivot field.
+ * Guests see the video only: no comment data is queried or returned (flow decision, GH #165).
  */
-export type GuestComment = {
-  id: string
-  content: string
-  timestamp_seconds: number | null
-  created_at: string
-  display_name: string | null
-}
-
 export type GuestMetadata = {
   video: {
     id: string
     title: string
-    description: string | null
-    status: string
   }
   version: {
     id: string
     version_number: number
     duration_seconds: number | null
   } | null
-  comments: GuestComment[]
 }
 
 /**
@@ -37,19 +28,36 @@ export type GuestMetadata = {
  *   2. Timing-safe verifyGuestToken comparison (defense-in-depth).
  *   3. Revocation + expiry checks.
  *   4. Fetches video metadata (no r2_key / agency_id).
- *   5. Fetches version + non-deleted comments.
+ *   5. Fetches the version row (never comments).
  *
  * Returns null for any rejection case (unknown token, expired, revoked,
  * missing video) so the caller can render 404 / redirect without leaking
  * enumeration information.
  */
+export type GuestLinkRejection = 'expired' | 'revoked' | 'subscription' | 'not-found'
+
+export type GuestLinkResult =
+  | { ok: true; data: GuestMetadata }
+  | { ok: false; reason: GuestLinkRejection }
+
 export async function getGuestMetadata(token: string): Promise<GuestMetadata | null> {
+  const result = await resolveGuestLink(token)
+  return result.ok ? result.data : null
+}
+
+/**
+ * Same pipeline as getGuestMetadata, but says why a link was rejected. Only the
+ * /guest/[token] page uses it (to pick a generic heading on /guest/invalid); the
+ * API route keeps collapsing every rejection to one response.
+ */
+export async function resolveGuestLink(token: string): Promise<GuestLinkResult> {
+  const notFound: GuestLinkResult = { ok: false, reason: 'not-found' }
   let admin: ReturnType<typeof createAdminClient>
   try {
     admin = createAdminClient()
   } catch (err) {
     console.error('[guest:metadata] Missing Supabase environment variables', err)
-    return null
+    return notFound
   }
 
   // Import here so this module works in both API-route and RSC contexts
@@ -58,7 +66,7 @@ export async function getGuestMetadata(token: string): Promise<GuestMetadata | n
 
   const { data: link, error: linkError } = await admin
     .from('guest_links')
-    .select('id, video_id, video_version_id, token_hash, expires_at, revoked_at')
+    .select('id, video_id, agency_id, video_version_id, token_hash, expires_at, revoked_at')
     .eq('token_hash', tokenHash)
     .maybeSingle()
 
@@ -68,25 +76,27 @@ export async function getGuestMetadata(token: string): Promise<GuestMetadata | n
 
   // Unknown / failed lookup / revoked / expired all collapse to null (no enumeration).
   // verifyGuestToken is timing-safe defense-in-depth even though hash equality is sufficient.
-  if (
-    !link ||
-    !verifyGuestToken(token, link.token_hash) ||
-    link.revoked_at !== null ||
-    (link.expires_at !== null && new Date(link.expires_at) < new Date())
-  ) {
-    return null
+  if (!link || !verifyGuestToken(token, link.token_hash)) return notFound
+  if (link.revoked_at !== null) return { ok: false, reason: 'revoked' }
+  if (link.expires_at !== null && new Date(link.expires_at) < new Date()) {
+    return { ok: false, reason: 'expired' }
+  }
+
+  // Ended subscription: its own generic heading on /guest/invalid (no billing details).
+  if (!(await agencyAllowsGuestLinks(admin, link.agency_id))) {
+    return { ok: false, reason: 'subscription' }
   }
 
   // Fetch video metadata — never return r2_key, agency_id, or internal ids that allow pivoting
   const { data: video, error: videoError } = await admin
     .from('videos')
-    .select('id, title, description, status, active_version_id')
+    .select('id, title, active_version_id')
     .eq('id', link.video_id)
     .single()
 
   if (videoError || !video) {
     console.error('[guest:metadata] Video lookup failed:', videoError?.message)
-    return null
+    return notFound
   }
 
   // Resolve which version to serve: pinned at link creation time, or current active
@@ -104,51 +114,20 @@ export async function getGuestMetadata(token: string): Promise<GuestMetadata | n
     if (v) version = v
   }
 
-  type RawComment = {
-    id: string
-    content: string
-    timestamp_seconds: number | null
-    created_at: string
-    users: { full_name: string } | { full_name: string }[] | null
-  }
-  let comments: GuestComment[] = []
-
-  if (version) {
-    const { data: rawComments } = await admin
-      .from('comments')
-      .select('id, content, timestamp_seconds, created_at, users!comments_user_id_fkey(full_name)')
-      .eq('video_version_id', version.id)
-      .is('deleted_at', null)
-      .order('timestamp_seconds', { ascending: true })
-
-    comments = ((rawComments ?? []) as RawComment[]).map((c) => {
-      const rel = c.users
-      const u = Array.isArray(rel) ? rel[0] : rel
-      const displayName = u?.full_name ?? null
-      return {
-        id: c.id,
-        content: c.content,
-        timestamp_seconds: c.timestamp_seconds != null ? Number(c.timestamp_seconds) : null,
-        created_at: c.created_at,
-        display_name: displayName,
-      }
-    })
-  }
-
   return {
-    video: {
-      id: video.id,
-      title: video.title,
-      description: video.description,
-      status: video.status,
+    ok: true,
+    data: {
+      video: {
+        id: video.id,
+        title: video.title,
+      },
+      version: version
+        ? {
+            id: version.id,
+            version_number: version.version_number,
+            duration_seconds: version.duration_seconds,
+          }
+        : null,
     },
-    version: version
-      ? {
-          id: version.id,
-          version_number: version.version_number,
-          duration_seconds: version.duration_seconds,
-        }
-      : null,
-    comments,
   }
 }

@@ -1,7 +1,10 @@
 /**
  * /settings/billing — Billing overview page.
  *
- * Server component: owner-only, behind the billing feature flag.
+ * Server component: owner, or an admin agent the owner granted billing access to
+ * (memberships.can_manage_billing); behind the billing feature flag. A granted admin
+ * agent sees plan, usage and the payment-method portal but no upgrade controls
+ * (plan change and cancel stay owner-only).
  * Loads agency plan/usage data and passes it to the BillingOverview client component.
  */
 
@@ -11,23 +14,13 @@ import { isBillingEnabled } from '@/lib/feature-flags'
 import { AGENT_SEAT_ROLES } from '@/lib/plan-gates'
 import { BillingOverview } from '@/components/billing/BillingOverview'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { billingPageOutcome, canChangePlan } from '@/lib/billing-access'
 
 export default async function BillingSettingsPage() {
-  if (!isBillingEnabled()) {
-    return (
-      <main className="max-w-2xl mx-auto px-4 py-8">
-        <div className="mb-6">
-          <h1 className="text-2xl font-semibold">Billing</h1>
-        </div>
-        <p className="text-sm text-muted-foreground">Billing is not available yet.</p>
-      </main>
-    )
-  }
-
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-  if (!supabaseUrl || !supabaseAnonKey || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+  if (!supabaseUrl || !supabaseAnonKey) {
     // Misconfiguration — fail loudly rather than letting createClient(url, undefined)
     // produce opaque auth errors on every query.
     throw new Error('[settings/billing] Missing Supabase environment variables')
@@ -43,26 +36,46 @@ export default async function BillingSettingsPage() {
     redirect('/auth/signin')
   }
 
-  // Use service-role client to bypass RLS for membership + agency reads
-  const admin = createAdminClient()
-
-  // Resolve the user's owner membership (billing is owner-only).
-  // Order deterministically so a multi-agency owner always lands on the same
-  // agency (the portal route is scoped by this agencyId).
-  const { data: ownerMembership } = await admin
+  // Resolve the agency the user may see billing for: owner, or admin agent with the
+  // grant. Read with the caller's own (RLS) client, so a talent or agent is redirected
+  // before anything needs the service-role key. Order deterministically so a
+  // multi-agency user always lands on the same agency (the portal route is scoped by
+  // this agencyId). Read fresh every request.
+  const { data: candidateRows, error: membershipsError } = await supabase
     .from('memberships')
-    .select('agency_id')
+    .select('agency_id, role, can_manage_billing')
     .eq('user_id', user.id)
-    .eq('role', 'owner')
+    .in('role', ['owner', 'admin_agent'])
     .order('created_at', { ascending: true })
-    .limit(1)
-    .maybeSingle()
-
-  if (!ownerMembership) {
-    redirect('/settings/notifications')
+  // A failed read must surface (error boundary), not look like "no billing access".
+  if (membershipsError) {
+    throw new Error(`[settings/billing] memberships read failed: ${membershipsError.message}`)
   }
 
-  const agencyId = ownerMembership.agency_id
+  // Role check before the flag check, so a talent or agent never sees the flag-off
+  // placeholder. Middleware gates this path first; this is defence in depth.
+  const outcome = billingPageOutcome(candidateRows ?? [], isBillingEnabled())
+  if (outcome.kind === 'redirect') redirect(outcome.to)
+  if (outcome.kind === 'placeholder') {
+    return (
+      <div>
+        <div className="mb-6">
+          <h1 className="text-2xl font-semibold">Billing</h1>
+        </div>
+        <p className="text-sm text-muted-foreground">Billing is not available yet.</p>
+      </div>
+    )
+  }
+  const billingMembership = outcome.membership
+
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error('[settings/billing] Missing Supabase environment variables')
+  }
+  // Service-role client for the agency + seat-count reads below.
+  const admin = createAdminClient()
+
+  const agencyId = billingMembership.agency_id
+  const mayChangePlan = canChangePlan(billingMembership)
 
   // Load the agency row
   const { data: agency } = await admin
@@ -119,16 +132,19 @@ export default async function BillingSettingsPage() {
   const hasDpa = !!typedAgency.dpa_accepted_at
 
   return (
-    <main className="max-w-2xl mx-auto px-4 py-8">
+    <div>
       <div className="mb-6">
         <h1 className="text-2xl font-semibold">Billing</h1>
         <p className="text-sm text-muted-foreground mt-1">
-          Manage your plan, usage, and billing details.
+          {mayChangePlan
+            ? 'Manage your plan, usage, and billing details.'
+            : 'View your plan, usage and invoices, and update the payment method.'}
         </p>
       </div>
 
       <BillingOverview
         agencyId={agencyId}
+        canChangePlan={mayChangePlan}
         plan={typedAgency.plan ?? 'freemium'}
         subscriptionStatus={typedAgency.subscription_status}
         currentPeriodEnd={typedAgency.current_period_end}
@@ -155,6 +171,6 @@ export default async function BillingSettingsPage() {
               }
         }
       />
-    </main>
+    </div>
   )
 }

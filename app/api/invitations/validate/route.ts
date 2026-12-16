@@ -3,6 +3,7 @@ import crypto from 'crypto'
 import { getClientIp } from '@/lib/rate-limit'
 import { checkRateLimit } from '@/lib/api-helpers'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { getSessionUser } from '@/lib/invite-session'
 
 /**
  * GET /api/invitations/validate?token=...
@@ -76,5 +77,7 @@ export async function GET(request: NextRequest) {
     role: invitation.role,
     agencyName: agency?.name ?? 'Unknown agency',
     userExists: (existingUsers?.length ?? 0) > 0,
+    // The visitor's own session email (null when anonymous), so the page can say who they are.
+    signedInEmail: (await getSessionUser())?.email ?? null,
   })
 }

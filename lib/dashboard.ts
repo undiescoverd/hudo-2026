@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { VideoStatus } from '@/lib/video-status'
+import { fetchSeenBy, type SeenByEntry } from '@/lib/seen-by'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -24,6 +25,12 @@ export type AgencyVideoRow = {
   latest_version: number
   comment_count: number
   last_activity: string // ISO timestamp — max(updated_at, latest comment created_at)
+  /**
+   * Staff who opened the current version, most recent first (S5-FLOW-009).
+   * Empty = nobody yet. Absent/null = the lookup failed or was not requested,
+   * so the UI shows nothing rather than a misleading "Not seen yet".
+   */
+  seen_by?: SeenByEntry[] | null
 }
 
 export type GetAgencyVideosParams = {
@@ -44,8 +51,9 @@ type VideoRow = {
   updated_at: string
   talent_id: string
   agency_id: string
-  // PostgREST returns arrays even for to-one joins; we take [0] below
-  users: Array<{ full_name: string }>
+  // PostgREST returns a to-one embed (videos.talent_id -> users) as an object,
+  // not an array. Tolerate both shapes so a client/version change can't blank names.
+  users: { full_name: string | null } | Array<{ full_name: string | null }> | null
   video_versions: Array<{ version_number: number; created_at: string }>
 }
 
@@ -56,6 +64,17 @@ type VideoRow = {
 /** Escape Postgres ilike metacharacters to prevent pattern injection. */
 function escapeIlike(s: string): string {
   return s.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
+}
+
+/**
+ * True for a draft that was never uploaded to (no versions). Presign creates the draft row first,
+ * so a cancelled or abandoned upload leaves one behind until the purge sweeps it.
+ */
+export function isEmptyDraft(row: {
+  status: string
+  video_versions?: readonly unknown[] | null
+}): boolean {
+  return row.status === 'draft' && (row.video_versions ?? []).length === 0
 }
 
 // ---------------------------------------------------------------------------
@@ -119,8 +138,10 @@ export async function getAgencyVideos({
     return { data: [], error: videoError.message }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Supabase generic return
-  const rows = (videoRows ?? []) as unknown as VideoRow[]
+  // A draft with no versions was never uploaded to (a cancelled or abandoned upload leaves one
+  // behind until the daily purge, which only runs on production). Hide it, like the talent
+  // dashboard does. video_versions is a one-to-many embed, so an array.
+  const rows = ((videoRows ?? []) as unknown as VideoRow[]).filter((r) => !isEmptyDraft(r))
 
   if (rows.length === 0) {
     return { data: [], error: null }
@@ -154,7 +175,10 @@ export async function getAgencyVideos({
     countMap.set(r.video_id, existing + (r.comments?.length ?? 0))
   }
 
-  // ---- 3. Transform rows -----------------------------------------------
+  // ---- 3. Seen-by (staff only; the RPC enforces membership) ---------------
+  const seenByMap = await fetchSeenBy(supabase, videoIds)
+
+  // ---- 4. Transform rows -----------------------------------------------
   const result: AgencyVideoRow[] = rows.map((row) => {
     const versions = row.video_versions ?? []
     const latestVersion =
@@ -173,10 +197,11 @@ export async function getAgencyVideos({
       created_at: row.created_at,
       updated_at: row.updated_at,
       talent_id: row.talent_id,
-      talent_name: row.users?.[0]?.full_name ?? 'Unknown',
+      talent_name: (Array.isArray(row.users) ? row.users[0] : row.users)?.full_name ?? 'Unknown',
       latest_version: latestVersion,
       comment_count: countMap.get(row.id) ?? 0,
       last_activity: lastActivity,
+      seen_by: seenByMap ? (seenByMap.get(row.id) ?? []) : null,
     }
   })
 
