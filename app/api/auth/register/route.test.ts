@@ -9,6 +9,7 @@
 
 import { validatePassword } from '../../../../lib/auth-validation'
 import { AUTH_RATE_LIMIT, AUTH_RATE_WINDOW } from '../../../../lib/rate-limit'
+import { NEUTRAL_RESPONSE_FLOOR_MS } from '../../../../lib/existing-account-notice'
 import assert from 'node:assert/strict'
 import { afterEach, before, describe, it } from 'node:test'
 import { randomBytes } from 'node:crypto'
@@ -81,6 +82,9 @@ const realFetch = globalThis.fetch
 
 let calls: { method: string; url: URL; body: unknown }[] = []
 let rateLimited = false
+let noticeLimited = false
+let resendStatus = 200
+let resendCalls: { body: Record<string, unknown> }[] = []
 let handlers: { slug: Handler; signup: Handler; rpc: Handler; del: Handler; users: Handler }
 let POST: (req: NextRequest) => Promise<Response>
 
@@ -116,10 +120,19 @@ function installFetch() {
       }
     }
     if (url.origin === REDIS) {
-      // INCR returns 1 (allowed) or 99 (over the limit)
+      // INCR returns 1 (allowed) or 99 (over the limit). The per-address notice cap can be
+      // exhausted on its own without tripping the register limiter.
+      const isNoticeKey = JSON.stringify(body).includes('existing-notice')
+      const over = isNoticeKey ? noticeLimited : rateLimited
       const n = Array.isArray(body) ? body.length : 1
-      const items = Array.from({ length: n }, () => ({ result: rateLimited ? 99 : 1 }))
+      const items = Array.from({ length: n }, () => ({ result: over ? 99 : 1 }))
       return Response.json(Array.isArray(body) ? items : items[0])
+    }
+    if (url.origin === 'https://api.resend.com') {
+      resendCalls.push({ body: body as Record<string, unknown> })
+      return resendStatus === 200
+        ? Response.json({ id: 'email-id' })
+        : Response.json({ name: 'application_error', message: 'boom' }, { status: resendStatus })
     }
     calls.push({ method, url, body })
     let r: { status: number; body?: unknown }
@@ -163,6 +176,8 @@ describe('register handler — agency + owner at sign-up', () => {
     process.env.UPSTASH_REDIS_REST_URL = REDIS
     process.env.UPSTASH_REDIS_REST_TOKEN = randomBytes(8).toString('hex')
     process.env.NEXT_PUBLIC_SITE_URL = 'https://app.register.test'
+    process.env.RESEND_API_KEY = `re_${randomBytes(8).toString('hex')}`
+    process.env.RESEND_FROM_EMAIL = 'noreply@hudoapp.register.test'
     ;({ POST } = await import('./route'))
   })
 
@@ -173,6 +188,9 @@ describe('register handler — agency + owner at sign-up', () => {
   function setup() {
     calls = []
     rateLimited = false
+    noticeLimited = false
+    resendStatus = 200
+    resendCalls = []
     freshHandlers()
     installFetch()
   }
@@ -305,6 +323,91 @@ describe('register handler — agency + owner at sign-up', () => {
     assert.deepEqual(await res.json(), { success: true, session: false })
     assert.equal(callsTo('/rest/v1/rpc').length, 0)
     assert.equal(callsTo('/auth/v1/admin/users/').length, 0)
+  })
+
+  describe('already-registered address: notice to its owner (S4-AUTH-001)', () => {
+    const EXISTING = () => ({
+      status: 200,
+      body: { id: USER_ID, email: 'a@b.co', identities: [], aud: 'authenticated' },
+    })
+
+    it('emails the address once, from the configured sender, with sign-in and reset links', async () => {
+      setup()
+      handlers.signup = EXISTING
+      const res = await POST(req({ email: 'Jane@Stellar.Test' }))
+      assert.equal(res.status, 200)
+      assert.equal(resendCalls.length, 1)
+      const sent = resendCalls[0].body
+      assert.deepEqual(sent.to, ['Jane@Stellar.Test'])
+      assert.equal(sent.from, 'noreply@hudoapp.register.test')
+      const html = String(sent.html)
+      assert.match(html, /https:\/\/app\.register\.test\/auth\/signin/)
+      assert.match(html, /https:\/\/app\.register\.test\/auth\/forgot-password/)
+    })
+
+    it('answers exactly like a fresh sign-up (same status, same body)', async () => {
+      setup()
+      const fresh = await POST(req())
+      const freshBody = await fresh.json()
+      const freshStatus = fresh.status
+
+      setup()
+      handlers.signup = EXISTING
+      const existing = await POST(req())
+      assert.equal(existing.status, freshStatus)
+      assert.deepEqual(await existing.json(), freshBody)
+      assert.equal(existing.headers.get('content-type'), fresh.headers.get('content-type'))
+    })
+
+    it("never puts the registrant's name or agency name in the email", async () => {
+      setup()
+      handlers.signup = EXISTING
+      await POST(req({ fullName: 'Totally Evil Person', agencyName: 'Evil Phishing Agency' }))
+      assert.equal(resendCalls.length, 1)
+      const blob = JSON.stringify(resendCalls[0].body)
+      assert.doesNotMatch(blob, /Evil/i)
+    })
+
+    it('sends nothing once the per-address cap is used, and still answers the same', async () => {
+      setup()
+      handlers.signup = EXISTING
+      noticeLimited = true
+      const res = await POST(req())
+      assert.equal(res.status, 200)
+      assert.deepEqual(await res.json(), { success: true, session: false })
+      assert.equal(resendCalls.length, 0)
+    })
+
+    it('still answers the same when the email provider fails', async () => {
+      setup()
+      handlers.signup = EXISTING
+      resendStatus = 500
+      const res = await POST(req())
+      assert.equal(res.status, 200)
+      assert.deepEqual(await res.json(), { success: true, session: false })
+    })
+
+    it('does not respond faster than the neutral-response floor', async () => {
+      setup()
+      handlers.signup = EXISTING
+      const started = Date.now()
+      await POST(req())
+      const elapsed = Date.now() - started
+      assert.ok(elapsed >= NEUTRAL_RESPONSE_FLOOR_MS - 50, `responded in ${elapsed}ms`)
+    })
+
+    it('a new sign-up sends no notice of ours (Supabase sends its own confirmation)', async () => {
+      setup()
+      await POST(req())
+      assert.equal(resendCalls.length, 0)
+    })
+
+    it('an unconfirmed repeat sign-up sends no notice either (Supabase re-sends the confirmation)', async () => {
+      setup()
+      handlers.users = () => ({ status: 200, body: [{ id: USER_ID }] })
+      await POST(req())
+      assert.equal(resendCalls.length, 0)
+    })
   })
 
   it('success without a session: calls the RPC with slug and reports session=false', async () => {

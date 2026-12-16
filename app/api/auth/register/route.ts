@@ -5,6 +5,7 @@ import { checkAuthRateLimit, getClientIp, AUTH_RATE_WINDOW } from '@/lib/rate-li
 import { getSiteOrigin } from '@/lib/site-url'
 import { rateLimitFailClosedResponse } from '@/lib/api-helpers'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { padToFloor, sendExistingAccountNotice } from '@/lib/existing-account-notice'
 
 /**
  * POST /api/auth/register
@@ -144,8 +145,12 @@ export async function POST(request: NextRequest) {
 
   // Already-registered email (confirmation on): Supabase returns an obfuscated user with an
   // empty identities array and no error. Do NOT touch that account; answer exactly like a
-  // fresh sign-up so account existence is not leaked.
+  // fresh sign-up so account existence is not leaked. Supabase sends nothing here, so tell the
+  // address's owner ourselves (capped, bounded, never throws) and pad the response time so it
+  // is not shorter than a real sign-up's.
   if (!data.user || (data.user.identities?.length ?? 0) === 0) {
+    await sendExistingAccountNotice(email.trim(), origin)
+    await padToFloor(requestStart)
     return NextResponse.json({ success: true, session: false })
   }
 
