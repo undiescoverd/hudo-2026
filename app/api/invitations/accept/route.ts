@@ -5,6 +5,7 @@ import crypto from 'crypto'
 import { getClientIp } from '@/lib/rate-limit'
 import { checkRateLimit } from '@/lib/api-helpers'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { getSessionUser, sameEmail } from '@/lib/invite-session'
 
 // auth-js has no getUserByEmail: page through listUsers for an exact (case-insensitive) match.
 async function findAuthUserByEmail(
@@ -89,6 +90,17 @@ export async function POST(request: NextRequest) {
   const candidate = found?.[0]
   if (!candidate || candidate.accepted_at || new Date(candidate.expires_at) < new Date()) {
     return NextResponse.json({ error: 'Invalid or expired invitation' }, { status: 410 })
+  }
+
+  // A signed-in visitor may only accept an invite addressed to their own email. Checked
+  // before the claim so a mismatch never consumes the token. (The membership always goes to
+  // the invited email's account, never to the session user.)
+  const sessionUser = await getSessionUser()
+  if (sessionUser && !sameEmail(sessionUser.email, candidate.email)) {
+    return NextResponse.json(
+      { error: 'This invitation is for a different account.', code: 'email_mismatch' },
+      { status: 403 }
+    )
   }
 
   // Check if user already exists

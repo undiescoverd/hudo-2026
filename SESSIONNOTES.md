@@ -976,3 +976,164 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - checkboxes were coral, because they used `--primary`; they're graphite now;
   - `NotificationBell` focused itself on every page load, because its focus-return effect ran on mount. That's an accessibility bug from before v3 that the coral ring made visible.
 - **Gotcha (if any):** hudo-dev was paused (its hostname didn't resolve; sign-in shows "Invalid email or password"). For a local walk, run `set -a; . ./.env.staging; set +a; pnpm dev` and sign in with the `*@hudo.test` seed accounts. Repeated scripted sign-ins hit the auth rate limit ("Too many sign-in attempts"), so sign in once per context.
+
+## 2026-11-21 01:45 — S4-LAUNCH-002: seven-flow staging smoke suite
+
+- **Task:** S4-LAUNCH-002, branch `feat/s4-S4-LAUNCH-002-smoke`
+- **Models:** planner=opus, executor=sonnet; security review=hudo-security-reviewer (fit to merge after fixes, applied)
+- **Outcome:** partial. The suite is built and its PR is open. It has **never run against staging**, because this session has no URL or credentials.
+- **Notes:**
+  - **What it is:** one serial spec, `tests/e2e/smoke/smoke.spec.ts`, covering register → invite and accept → upload → comment and resolve → PDF (API) → guest link → Stripe test upgrade.
+  - **Config and workflow:** it has its own config and is excluded from the root Playwright config. `.github/workflows/smoke.yml` runs on push to `main` and on manual dispatch, fails if any required secret is missing, and waits for the Vercel deployment.
+  - **Cleanup:** it uses the `purge_agency` RPC, scoped to the run's generated agency, then deletes only the two throwaway auth users.
+  - **Security-review fixes:**
+    - The password is generated per run.
+    - Traces are off, and the report is uploaded only on failure.
+    - The dispatch has no URL input.
+    - Secrets are scoped per step.
+    - A guard requires the Supabase project ref to match the repo variable `SMOKE_SUPABASE_PROJECT_REF`.
+    - `SMOKE_EMAIL_DOMAIN` is required.
+  - **Human-only before the first run:**
+    - Secrets: `PLAYWRIGHT_TEST_URL`, `SMOKE_SUPABASE_URL`, `SMOKE_SUPABASE_SERVICE_ROLE_KEY`, `SMOKE_EMAIL_DOMAIN`.
+    - The variable `SMOKE_SUPABASE_PROJECT_REF`.
+    - Staging must have `NEXT_PUBLIC_BILLING_ENABLED=true` and the Stripe test webhook.
+- **Gotcha (if any):** Playwright traces and the HTML report record typed passwords and cookies, and artifacts on a public repo are downloadable. Never upload traces from a workflow that types a real credential. Also, `scripts/check-secrets.sh` skips `tests/`.
+
+## 2026-11-23 — S5 Wave 1 build (FLOW-001, 004, 005, 006, 007, 008)
+
+- **Task:** S5-FLOW-001/004/005/006/007/008. FLOW-002 and FLOW-003 are not started: they are `BLOCKED_BY` S5-FLOW-001, which waits on a merge.
+- **Models:** planner=opus, executor=sonnet (FLOW-008 haiku), reviewers=sonnet / hudo-security-reviewer / rls-tenancy-auditor
+- **Outcome:** done, with PRs open and unmerged: #234 (001), #235 (004), #233 (005), #237 (006), #238 (007), #239 (008). Status sync for S4-ACCESS-001 and LAUNCH-002 is in #232.
+- **Notes:**
+  - At most 2 agents ran at once, in worktrees, paired by disjoint FILES lists. Each builder committed locally, was reviewed (code, plus security on app/api, upload and RLS), applied the fixes, then pushed and ran the pr-fix steps inline, capped at 10 iterations. The Ralph loop can't run inside a subagent.
+  - Follow-ups filed: #236 (`comment_reads.last_seen_at` uses the client clock) and #240 (a Retry after a lost `/complete` response creates a duplicate version).
+  - `hooks/useUpload.ts` is dead code. The live upload path is `lib/upload-client.ts`.
+  - The R2 lifecycle rule (AbortIncompleteMultipartUpload, 1 day) is the only cleanup for abandoned multipart parts. It must be on every bucket, including prod.
+  - Expect merge conflicts:
+    - `app/(dashboard)/videos/[id]/page.tsx`: #234 and #237.
+    - `lib/talent-dashboard.ts`: #237 and #239.
+    - `docs/flows/inventory.md`: several PRs.
+  - Cleanup: removed 17 stale agent worktrees for merged or closed PRs and deleted their merged local branches.
+- **Gotcha (if any):** The DeepSeek "AI Code Review" truncates diffs at 8000 chars. It keeps posting "Changes Required" about files it never saw, while its CI check stays green. Fix genuine findings only, then stop. Don't loop to the cap.
+
+## 2026-11-24 — Talent journey (#249): decisions, Paper, sub-issues, Wave 6 rows
+
+- **Task:** GH #249 umbrella. Grilled 12 decisions, drew "Flow · Talent journey" in Paper (map + T3–T8, phone and laptop), Ian approved. Updated the AppHeader, Screen map and Every-role boards. Filed sub-issues #250–#257 and added S5-NAV-001..007 + S5-NOTIF-001 as Wave 6 of `tasks/sprint-5.md`. Flow inventory rows F6–F9, F13, F14, F20 updated.
+- **Models:** planner=opus, executor=opus (docs and Paper only; no code)
+- **Outcome:** done (planning). Build starts with S5-NAV-001.
+- **Notes:** Key decision: agents never upload (Hudo is review-only for agents), so S5-NAV-006 removes agent upload and enforces it server-side. Q5 reverses the 2026-10-14 "no agency picker" rule. Local dev logins 401'd because the tmux shell had staging vars exported (Failure Log entry added).
+- **Gotcha (if any):** `lib/onboarding-checklist.ts` already has an "invite talent" step, so dropping "upload a video" leaves two steps, not a renamed one.
+
+## 2026-11-25 — S5-NAV-001: every role lands on /dashboard
+
+- **Task:** S5-NAV-001 (GH #250, umbrella #249)
+- **Models:** planner=opus, executor=sonnet; code review=sonnet, security review=hudo-security-reviewer
+- **Outcome:** done (PR open)
+- **Notes:** New `lib/landing.ts` (HOME_PATH, dashboardViewFor, videosListRedirectFor; unknown role → talent view). `/`, the sign-in fallback (`safeRedirect` default) and `/talent` now go to `/dashboard`, which renders the agent or talent view by role. Talent opening exactly `/videos` go to `/dashboard`; `/videos/[id]` unchanged. The redirect lives in the `/videos` page, not middleware. Code review found a zero-membership user would get a 403 on an old `/talent` bookmark, so the middleware `/talent` gate is removed (the page holds no data now). Walked live on hudo-dev as talent and owner.
+- **Gotcha (if any):** running `pnpm build` while `pnpm dev` is up overwrites `.next` and the dev server then 500s with "Cannot read properties of undefined (reading 'call')" in webpack-runtime; restart dev with a clean `.next`. Also, `redirect()` in a `(dashboard)` page returns 200 with a streamed redirect (the group has `loading.tsx`), not a 307, so check the body, not the status.
+
+## 2026-11-25 — Notifications moved from Slack to Zulip
+
+- **Task:** chore — replace every Slack webhook sender with Zulip (first of many projects feeding one Zulip org)
+- **Models:** planner=opus, executor=sonnet (main session); security review=hudo-security-reviewer
+- **Outcome:** done (PR open); the old SLACK_WEBHOOK_URL secret is removed only after the first bot message arrives in Zulip
+- **Notes:** New `scripts/zulip-notify.sh` plus `zulip-notify.yml` (renamed from `slack-notify.yml`); `ci.yml`, `playwright.yml`, `linear-sync-check.yml` call it. Zulip side set up through the REST API from `~/.zuliprc` (channel `hudo`, send-only "Hudo Notifier" bot); the bot key went straight into `gh secret set` and was never printed. Each PR gets its own topic (`PR #N`); CI/E2E post failures always, passes only on main. Runbook: `docs/ops/zulip-notifications.md`.
+- **Gotcha (if any):** the old Linear-sync Slack alerts never fired: they read `vars.SLACK_WEBHOOK_URL`, which was never set. Also, pasting `[api]` into zsh fails with "no matches found"; edit config files with `open -e`.
+
+## 2026-11-23 — Linear drift guard (PR #248)
+
+- **Task:** chore. Stop Linear drifting from `tasks/sprint-N.md`.
+- **Models:** planner=opus, executor=sonnet, reviewer=sonnet
+- **Outcome:** done
+- **Notes:** Three root causes:
+  - The `linear-update.yml` branch regex matched lowercase only, so merge-to-Done skipped every S4 and S5 branch.
+  - `sync-check`/`sync-fix` ran one `searchIssues` per task, hit HTTP 429, and the daily job stayed green anyway (`|| true`).
+  - Task rows with no Linear issue were never created.
+
+  Fixed with a single batched fetch (`includeArchived`), direct updates with retry and backoff, and auto-create of missing issues (cap 10). Canceled and Duplicate matches are left alone, and `issueCreate` is never retried after an ambiguous failure. The daily job now fails loudly and has a concurrency lock. Repaired the S4 drift by hand (RES-201/203/221/222/224/225 set to Done; RES-235–238 created). Verified after merge: #259, #262, #263 and #264 each set Linear Done on merge automatically.
+
+- **Gotcha (if any):** Linear auto-archives old Done issues, and the issues query hides archived ones by default. Without `includeArchived: true`, `sync-fix` would have created duplicates of four S2 tasks.
+
+## 2026-11-25 — S5 Wave 2: guest links (GUEST-001..004)
+
+- **Task:** S5-GUEST-001 (#262), S5-GUEST-004 (#263), S5-GUEST-002 (#264), S5-GUEST-003 (#265)
+- **Models:** planner=opus, executor=sonnet, security review=hudo-security-reviewer
+- **Outcome:** done, all merged
+- **Notes:**
+  - Guest page is video only. The guest API now returns just `video{id,title}` and the version.
+  - First-watch notification goes to the link creator. Migration 0031 makes `increment_guest_link_view` return the count, adds the `guest_viewed` type, and revokes EXECUTE from anon/authenticated (closes #186).
+  - Link label (migration 0032), 24h/3d/7d/Never presets, expired links hidden, and the "Share vN instead" nudge.
+  - Links stop on `subscription_status = canceled`, and the response is identical to an expired link. `past_due` keeps working (user decision).
+  - Migrations 0031 and 0032 were applied to dev and staging via `db-push.sh` from a scratch worktree before the PRs merged, and their effects were probed on both.
+  - Follow-up: add the link label as the second line of the "Guest watched" notification (Paper design).
+- **Gotcha (if any):** A migration that adds a column the API selects must be applied BEFORE merge, because main deploys straight to staging. #264 carried a merge gate in its PR body for this. Also, `import 'server-only'` throws under `tsx --test`, so don't add it to modules that unit tests import.
+
+## 2026-11-25 — S5-NAV-006: agents never upload
+
+- **Task:** S5-NAV-006 (GH #255, umbrella #249). Built in parallel with S5-NAV-002 (disjoint FILES, separate worktrees).
+- **Models:** planner=opus, executor=sonnet; code review=sonnet, security review=hudo-security-reviewer
+- **Outcome:** done (PR open)
+- **Notes:** presign, multipart-url and complete now require the caller's role _in the request's agency_ to be talent (the role comes from `requireUploadRole` → `requireMembership(agencyId)`); the agent-supplied `talentId` path is gone and `talent_id` is always the caller. Middleware `uploadRedirectFor` sends anyone without a talent membership from `/upload` to `/dashboard` (307, fails closed on a query error), separate from the 403 role gates. Talent picker and `lib/talent-roster.ts` removed; "Upload new version" only for the owning talent; owner checklist is two steps. Security review: nothing blocking. Follow-ups: `abort` and `thumbnail` still accept agents via `requireUploadRole`; middleware gates read the raw (undecoded) pathname.
+- **Gotcha (if any):** the upload page took the _first_ membership row, which for a user who is an agent at one agency and talent at another picked the agent agency; filter by `role = 'talent'` whenever a page needs "the agency I upload to".
+
+## 2026-11-26 — S5 Round 1: error states + billing access (ERR-001, ADMIN-001); FLOW-009 spec
+
+- **Task:** S5-ERR-001 (#268), S5-ADMIN-001 (#269), spec PR #267
+- **Models:** planner=opus, executor=sonnet, review=sonnet + hudo-security-reviewer
+- **Outcome:** done, all merged
+- **Notes:**
+  - ERR-001: `/guest/invalid?reason=` gives each reason its own heading (expired, revoked, subscription, not-found), allowlisted and never echoed. `resolveGuestLink` returns the reason; `getGuestMetadata` (API route) still collapses every rejection. Both players share `PlayerLoadError`. The review caught two Retry bugs: a stale media error re-armed by a late `onError`, and renewal listeners lost when `<video>` unmounted. The video now stays mounted under an overlay, and the media error is tied to the url that failed (`isMediaFailed`). Pullfrog caught the error staying up on version switch.
+  - ADMIN-001: `memberships.can_manage_billing` (migration 0033, applied to dev and staging before merge, effects probed). The guard trigger blocks client roles from changing the flag and clears it on demotion. The PATCH billing-access route is owner-only, and the audit insert hard-gates success, with rollback on failure. Delegates get the portal with `STRIPE_PORTAL_CONFIG_DELEGATE` (validated `bpc_`); plan change stays owner-only.
+  - Stripe test mode: `scripts/setup-stripe.ts --portal-only` ensures an owner default config and a non-default delegate config (`bpc_1Ufp6CPE8Ih3LOAAMKKrseLU`). Verified with temporary portal sessions.
+  - FLOW-009 (#176) grilled and agreed. Seen-by is read through a SECURITY DEFINER RPC; `comment_reads` keeps its own-row RLS. #240 decided: upload token.
+- **Gotcha (if any):** Stripe makes the FIRST Customer Portal configuration on an account the default. The test account had none, so the restricted delegate config briefly became the default for owners too; it was converted and a fresh delegate config created. Also, a stray `~/node_modules` resolved `server-only` locally while CI (clean install) failed, so CI is the real missing-dependency check. While probing a migration, a `new URL()` error echoed the hudo-dev DB URL, password included, into tool output. Parse with a regex or percent-encode first, and never pass the raw URL to `new URL()`.
+
+## 2026-11-29 — Live smoke of v3 screens; "Unknown" talent fix
+
+- **Task:** live smoke walk of every role across the v3 screens (local `next dev` on :3100 against hudo-staging), then fix what it found.
+- **Models:** planner=opus, executor=opus (one-line fix), review=hudo-security-reviewer
+- **Outcome:** done
+- **Notes:**
+  - Walk passed for owner, admin_agent, agent, talent (desktop + 390px) and guest: sign-in lands on `/dashboard`, playback `readyState` 4, comment thread and input mount, no console errors, bad guest token shows the v3 not-found page.
+  - Bug: the agent dashboard Talent column and "Needs you" cards said "Unknown" for every row. `lib/dashboard.ts` read the `users!videos_talent_id_fkey` embed as an array (`row.users?.[0]`), but PostgREST returns a to-one embed as an object. The unit fixture used an array, so it stayed green.
+  - The admin test login showed "admin" with no Name row. Not a code bug: the header and account page read auth `user_metadata.full_name`, and the ad hoc admin user was created without it. Fixed by setting the metadata.
+  - Added `admin@hudo.test` (admin_agent) to the staging agency by hand. `scripts/seed-staging.mjs` still only seeds owner, agent and talent.
+- **Gotcha (if any):** a to-one PostgREST embed is an object, not an array; mock fixtures must match the real shape. When creating a test user, set `user_metadata.full_name` as well as the `users` row.
+
+## 2026-11-29 — Live comments sometimes missing for the agent (#278)
+
+- **Task:** GH #278 (chore/realtime-catchup). Ian saw talent comments not always reaching the agent during a local walk.
+- **Models:** planner=opus, executor=sonnet, review=sonnet
+- **Outcome:** done (PR pending)
+- **Notes:**
+  - Server and DB were clean: the POST returned 201, the row was stored, `comments` is in `supabase_realtime` on hudo-dev, and RLS lets agents read it. A headless agent page got a service-role insert live in 3 of 3 runs.
+  - Three client gaps: no catch-up after a socket drop or a hidden tab (events in the gap are lost); the first comments GET replaced state and wiped Realtime inserts that landed during it; and `supabase.channel(topic)` hands back a same-topic channel that is still `leaving`, on which `subscribe()` is a no-op.
+  - Fix: `lib/realtime-resync.ts` gives every subscription a unique topic and resyncs on `SUBSCRIBED` (it fires again on every rejoin: `Push.resend` keeps the receive hooks) and on tab visible. Comments merge the server list using a client-side touch sequence, so a stale GET can't undo a newer live update or hide a row that arrived during it, and rows deleted while offline get marked deleted. Notifications refetch; video status refreshes on rejoin and visible, but not on the first subscribe.
+- **Gotcha (if any):** sign-in is limited to 5 tries per 15 min per IP and per email, so scripted Playwright logins lock the shared dev accounts out for you as well. Sign in once and reuse `storageState`.
+
+## 2026-12-05 — Talent click-through fixes (plan docs/superpowers/plans/2026-12-05-talent-walk-fixes.md)
+
+- **Task:** fix the findings from a live talent click-through on hudo-dev, plus Ian's report that new comments and replies weren't coming up.
+- **Models:** planner=opus, executor=sonnet (Tasks 1, 2, 6) and haiku (Task 3), review=sonnet + hudo-security-reviewer, plan check=sonnet + advisor
+- **Outcome:** partial. PRs #280 (Sentry consent transport), #281 (timeline marker labels), #282 (server-side page gates + signed-in /auth/signin redirect), and this PR (comment loop guard). Tasks 4–5 (upload Cancel, thumbnails) wait for #276 and #277 to merge.
+- **Notes:**
+  - Comments "not coming up" on localhost was not an app bug. A `git push` without `--no-verify` on 2026-11-29 ran the pre-push `pnpm build` in the main checkout and overwrote `.next` under the running dev server. Every `/_next/static/*` request then 404'd, so pages rendered without hydrating and Post/Reply did nothing (zero comment POSTs in the dev log). After a restart, a two-browser repro passed in both directions in about 3s. Fix: the pre-push build now writes to `.next-prepush` (`NEXT_DIST_DIR`).
+  - `tests/e2e/smoke/comments-live.spec.ts` checks the two-user comment and reply loop live. It seeds its own agency, signs in from Node via `@supabase/ssr` (no `/api/auth/signin`), and waits for the Realtime "Subscribed to PostgreSQL" frame before posting.
+  - Sentry: `session` and `client_report` envelopes skip `beforeSend`, so they reached Sentry with consent declined. Confirmed live, then fixed with a transport-level gate.
+  - Gated pages returned 200 for talent because `app/(dashboard)/loading.tsx` streams a shell before the page's `redirect()`. The gate now lives in middleware.
+  - Thumbnails were never generated (`lib/thumbnail.ts` is unused), and the thumbnail GET returns JSON, which an `<img>` can't show. Planned in Task 5 together with an `img-src` CSP change.
+- **Gotcha (if any):** never run `pnpm build` (or a plain `git push`, which builds) in a checkout whose dev server is running unless the build uses its own `distDir`. And the smoke suite already uses about 4 of the 5 app sign-ins allowed per 15 min per IP, so new smoke specs must sign in from Node, not through `/api/auth/signin`.
+
+## 2026-12-06 — Upload Cancel + thumbnails that render (plan Tasks 4–5)
+
+- **Task:** docs/superpowers/plans/2026-12-05-talent-walk-fixes.md Tasks 4 and 5 (PR `chore/upload-cancel-thumbnail`).
+- **Models:** planner=opus, executor=sonnet, review=sonnet + hudo-security-reviewer
+- **Outcome:** partial (built, reviewed, PR open; live checks pending)
+- **Notes:**
+  - First merge round done: #279–#284, then #276 and #277. `0034_seen_by_rpc.sql` (from #277) applied to dev and staging with `scripts/db-push.sh` after the merge. A fresh dry-run on both reports up to date.
+  - Cancel: `AbortSignal` reaches presign, `multipart-url`, part PUTs and the retry sleep, never `/complete`. `createUploadRunGuard` stops a cancelled run from touching a newer run's state. Empty drafts stay in the DB (no new delete path) and are hidden by `isEmptyDraft` on the agent dashboard and `/videos`.
+  - Thumbnails: the GET returned JSON, so every `<img>` was broken even with a key. It now 302s to the signed URL, `img-src` allows R2, and `captureAndUploadThumbnail` runs fire-and-forget after upload.
+  - Security review found the thumbnail GET did not scope talent to their own videos (it only checked membership). Fixed to match `playback-url`.
+  - Review also found an abort landing during a response-body read surfaced as a DOMException instead of `UploadCancelledError`, and an unguarded `onVideoId` could write a cancelled draft id into a newer run. Both fixed.
+  - Known trade-offs: the empty-draft filter runs after `.range()`, so a page can return fewer rows than the limit; a new version can show the old frame for up to ~10 min via the cached 302; the thumbnail POST limit is 20 per hour per user.
+- **Gotcha (if any):** `scripts/db-push.sh` reads the gitignored `.env.*` files, so run it from the main checkout, not a fresh worktree. A `sed -i -e` without a backup suffix fails on macOS and, inside an `&&` chain with `;`, lets `git add` and `rebase --continue` commit conflict markers: use python for conflict resolution and grep for markers before `git add`.

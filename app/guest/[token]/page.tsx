@@ -1,7 +1,7 @@
 /**
  * Guest playback page — /guest/[token]
  *
- * Server component. Calls getGuestMetadata directly (no HTTP round-trip, no
+ * Server component. Calls resolveGuestLink directly (no HTTP round-trip, no
  * host-header risk, no NEXT_PUBLIC_BASE_URL dependency). An invalid/expired/
  * revoked token → redirect to /guest/invalid. All data flows through the lib
  * helper and then API routes for dynamic resources (playback URL).
@@ -13,16 +13,18 @@
  */
 import { redirect } from 'next/navigation'
 import { GuestReview } from '@/components/guest/GuestReview'
-import { getGuestMetadata } from '@/lib/guest/get-guest-metadata'
+import { resolveGuestLink } from '@/lib/guest/get-guest-metadata'
 
 export default async function GuestPage({ params }: { params: { token: string } }) {
   const { token } = params
 
-  const data = await getGuestMetadata(token)
+  const result = await resolveGuestLink(token)
 
-  if (!data) {
-    redirect('/guest/invalid')
+  // The reason is an allowlisted word, never the token or any link detail.
+  if (!result.ok) {
+    redirect(`/guest/invalid?reason=${result.reason}`)
   }
+  const data = result.data
 
   // A valid token but no video isn't useful — treat as invalid
   if (!data.video) {
@@ -30,20 +32,21 @@ export default async function GuestPage({ params }: { params: { token: string } 
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100">
-      {/* Minimal header */}
-      <header className="border-b border-gray-800 px-4 py-3">
-        <p className="text-sm text-gray-400">Hudo — Video Review</p>
+    <div className="min-h-screen bg-gray-50 text-gray-900">
+      <header className="flex h-14 items-center border-b border-line bg-surface px-5">
+        <span className="text-xl font-semibold tracking-tight">hudo</span>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6">
-        {/* Video title */}
-        <h1 className="mb-4 text-xl font-semibold text-gray-100">{data.video.title}</h1>
+      <main className="mx-auto max-w-5xl px-4 py-6">
+        <h1 className="mb-4 text-[26px] font-semibold leading-tight tracking-tight">
+          {data.video.title}
+        </h1>
 
+        {/* Guests see the video only: no comments (flow decision). */}
         {data.version ? (
-          <GuestReview token={token} comments={data.comments} />
+          <GuestReview token={token} />
         ) : (
-          <p className="text-sm text-gray-500">No video version is available yet.</p>
+          <p className="text-sm text-gray-600">No video version is available yet.</p>
         )}
       </main>
     </div>

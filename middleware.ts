@@ -1,5 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+import { safeRedirect } from '@/lib/auth-validation'
+import { HOME_PATH } from '@/lib/landing'
 
 /**
  * Public paths that do not require authentication.
@@ -36,15 +38,13 @@ const ADMIN_ROLES = new Set(['owner', 'admin_agent'])
 /** Roles that can access /agent routes. */
 const AGENT_ROLES = new Set(['owner', 'admin_agent', 'agent'])
 
-/** Roles that can access /talent routes. */
-const TALENT_ROLES = new Set(['owner', 'admin_agent', 'agent', 'talent'])
-
 // Explicit role sets rather than lib/auth roleAtLeast(): an unknown role string
 // has indexOf -1 there, which would pass the check (fail open).
+// /talent is not role-gated here: it is a bare redirect to /dashboard (#249),
+// handled early in middleware(), so a user with no memberships gets the redirect, not a 403.
 const GATED_PREFIXES: Array<[string, Set<string>]> = [
   ['/admin', ADMIN_ROLES],
   ['/agent', AGENT_ROLES],
-  ['/talent', TALENT_ROLES],
 ]
 
 /** True when pathname is `base` itself or a sub-path of it (not `/basex`). */
@@ -75,6 +75,47 @@ export function isForbidden(pathname: string, roles: string[]): boolean {
 }
 
 /**
+ * /upload is talent-only (S5-NAV-006: Hudo is review-only for agents). Unlike the
+ * /admin and /agent gates, a non-talent is REDIRECTED to /dashboard rather than
+ * shown a 403, and that includes a signed-in user with no memberships at all.
+ * Returns the redirect target, or null when the user may open the page. Any
+ * talent membership is enough (mixed-role users are deferred); the upload API
+ * re-checks the role per agency.
+ */
+export function uploadRedirectFor(pathname: string, roles: string[]): string | null {
+  if (!hasPrefix(pathname, '/upload')) return null
+  return roles.includes('talent') ? null : '/dashboard'
+}
+
+/**
+ * Page-level gates that redirect the wrong role to /dashboard with a real 307, before
+ * any HTML streams. Without this, the (dashboard) loading.tsx Suspense boundary flushes
+ * a 200 shell first and the page's own redirect() arrives client-side. Explicit role
+ * sets, never roleAtLeast (fails open on unknown roles). The gate passes when ANY
+ * membership holds an allowed role, so a mixed-role user keeps access.
+ * - /videos (the list only; /videos/<id> stays open to talent): owner, admin_agent, agent
+ * - /settings/team: owner, admin_agent, agent (the roles that can invite)
+ * - /settings/billing: owner, admin_agent (the page still checks can_manage_billing)
+ * Returns '/dashboard' when the user must leave, otherwise null. A user with no
+ * memberships is redirected from the role-gated pages.
+ */
+export function pageRedirectFor(pathname: string, roles: string[]): string | null {
+  const allowed = pageRolesFor(pathname)
+  if (allowed === null) return null
+  return roles.some((role) => allowed.has(role)) ? null : '/dashboard'
+}
+
+/** Roles allowed on a role-gated page path, or null when the path is not page-gated. */
+function pageRolesFor(rawPathname: string): Set<string> | null {
+  // Trailing slash is the same page (`/videos/`), but `/videos/<id>` stays open.
+  const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') || '/' : rawPathname
+  if (pathname === '/videos') return AGENT_ROLES
+  if (hasPrefix(pathname, '/settings/team')) return AGENT_ROLES
+  if (hasPrefix(pathname, '/settings/billing')) return ADMIN_ROLES
+  return null
+}
+
+/**
  * Next.js middleware for route protection (static files and /api are excluded
  * by the matcher below; API routes do their own auth).
  *
@@ -83,14 +124,22 @@ export function isForbidden(pathname: string, roles: string[]): boolean {
  * - Otherwise refreshes the Supabase session cookie, so Server Components see
  *   the session without a client-side hydration step.
  * - Redirects unauthenticated users to /auth/signin?redirect=<path>.
- * - Enforces role-based access on /admin, /agent and /talent by querying the
+ * - Enforces role-based access on /admin and /agent by querying the
  *   memberships table. Returns 403 for insufficient role.
+ * - /upload is talent-only: anyone without a talent membership is redirected
+ *   to /dashboard (307), fail-closed on a memberships error.
+ * - /videos (list), /settings/team, /settings/billing redirect the wrong role to
+ *   /dashboard (307); see pageRedirectFor. /talent always redirects there.
  * - Fails closed: a getUser failure redirects to sign-in, a memberships failure
- *   returns 403.
+ *   returns 403 (/admin, /agent) or redirects to /dashboard (/upload, page gates).
  */
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl
-  if (isPublicPath(pathname)) {
+  // /auth/signin is public, but a signed-in visitor is sent on to their Dashboard.
+  // Only GET/HEAD: the sign-out form's POST redirect also lands on this path.
+  const isSignInPage =
+    pathname === '/auth/signin' && (request.method === 'GET' || request.method === 'HEAD')
+  if (isPublicPath(pathname) && !isSignInPage) {
     return NextResponse.next()
   }
 
@@ -140,7 +189,23 @@ export async function middleware(request: NextRequest) {
     user = data.user
   } catch (err) {
     console.error('[middleware] supabase.auth.getUser() failed:', errMessage(err))
-    return toSignIn()
+    // Never block sign-in on an error: serve the page.
+    return isSignInPage ? response : toSignIn()
+  }
+
+  if (isSignInPage) {
+    // A failure message (?error=, from /auth/callback) must stay visible.
+    if (!user || request.nextUrl.searchParams.has('error')) return response
+    // Same-origin path only (safeRedirect); never loop back to sign-in itself.
+    const target = new URL(
+      safeRedirect(request.nextUrl.searchParams.get('redirect'), HOME_PATH),
+      request.url
+    )
+    if (target.pathname === '/auth/signin') {
+      target.pathname = HOME_PATH
+      target.search = ''
+    }
+    return withSessionCookies(NextResponse.redirect(target))
   }
 
   if (!user) {
@@ -148,7 +213,19 @@ export async function middleware(request: NextRequest) {
     return toSignIn(pathname + search)
   }
 
-  if (requiredRolesFor(pathname) !== null) {
+  const toDashboard = () => {
+    // Not nextUrl.clone(): NextURL keeps a request's trailing slash (`/videos/` would
+    // redirect to `/dashboard/`).
+    const dashboardUrl = new URL('/dashboard', request.url)
+    return withSessionCookies(NextResponse.redirect(dashboardUrl))
+  }
+
+  // /talent redirects everyone, so it needs no memberships query.
+  if (hasPrefix(pathname, '/talent')) return toDashboard()
+
+  const isUploadPath = hasPrefix(pathname, '/upload')
+  const isPageGated = pageRolesFor(pathname) !== null
+  if (requiredRolesFor(pathname) !== null || isUploadPath || isPageGated) {
     try {
       const { data, error } = await supabase
         .from('memberships')
@@ -157,12 +234,18 @@ export async function middleware(request: NextRequest) {
       if (error) throw error
 
       const roles = (data ?? []).map((m: { role: string }) => m.role)
+      if (uploadRedirectFor(pathname, roles) !== null) {
+        return toDashboard()
+      }
+      if (pageRedirectFor(pathname, roles) !== null) {
+        return toDashboard()
+      }
       if (isForbidden(pathname, roles)) {
         return forbidden()
       }
     } catch (err) {
       console.error('[middleware] memberships query failed:', errMessage(err))
-      return forbidden()
+      return isUploadPath || isPageGated ? toDashboard() : forbidden()
     }
   }
 

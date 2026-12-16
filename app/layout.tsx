@@ -29,8 +29,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${spaceGrotesk.variable} ${spaceMono.variable}`}>
       <body>
         <Providers>
-          {children}
           <CookieConsentBanner />
+          {children}
           <ServiceWorkerRegister />
         </Providers>
       </body>

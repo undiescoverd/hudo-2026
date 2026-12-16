@@ -1,8 +1,9 @@
 import * as Sentry from '@sentry/nextjs'
+import { makeConsentGatedTransport } from './lib/sentry-consent-transport'
 
 // Consent check inlined here because instrumentation context cannot import from lib/posthog.ts.
 // Must match CONSENT_KEY in lib/posthog.ts ('hudo_cookie_consent').
-// GDPR/PECR: ALL Sentry data (errors + transactions) must be blocked until consent is granted.
+// GDPR/PECR: ALL Sentry traffic (every envelope: errors, transactions, sessions, client reports) must be blocked until consent is granted; the transport gate below enforces it.
 function hasConsent(): boolean {
   if (typeof window === 'undefined') return false
   return localStorage.getItem('hudo_cookie_consent') === 'granted'
@@ -16,8 +17,15 @@ function redactGuestUrl(url: string): string {
   return url.replace(/\/api\/guest\/[^/?#]+/, '/api/guest/[redacted]')
 }
 
+/** Redact the `email` query param (PII on /auth/signin?email=...). Inlined like the above. */
+function redactEmailParam(url: string): string {
+  return url.replace(/([?&]email=)[^&#]*/gi, '$1[redacted]')
+}
+
 Sentry.init({
   dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  // Gates every envelope (sessions, client reports) that beforeSend never sees.
+  transport: makeConsentGatedTransport(hasConsent),
   tracesSampleRate: 0.1,
   debug: false,
   replaysSessionSampleRate: 0,
@@ -27,6 +35,15 @@ Sentry.init({
       breadcrumb.data && typeof breadcrumb.data.url === 'string' ? breadcrumb.data.url : null
     if (url && url.includes('/api/guest/')) {
       breadcrumb.data = { ...breadcrumb.data, url: redactGuestUrl(url) }
+    }
+    // Navigation breadcrumbs carry from/to paths
+    if (breadcrumb.data) {
+      const data: Record<string, unknown> = { ...breadcrumb.data }
+      for (const key of ['url', 'from', 'to']) {
+        const v = data[key]
+        if (typeof v === 'string' && /[?&]email=/i.test(v)) data[key] = redactEmailParam(v)
+      }
+      breadcrumb.data = data
     }
     return breadcrumb
   },
@@ -50,10 +67,14 @@ Sentry.init({
       }
     }
 
+    if (event.request?.url) event.request.url = redactEmailParam(event.request.url)
+
     return event
   },
   beforeSendTransaction(event) {
-    return hasConsent() ? event : null
+    if (!hasConsent()) return null
+    if (event.request?.url) event.request.url = redactEmailParam(event.request.url)
+    return event
   },
 })
 

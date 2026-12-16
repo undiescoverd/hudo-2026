@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { rowToComment, type Comment } from '@/lib/comments'
+import { TEMP_COMMENT_ID_PREFIX } from '@/components/comments/comment-permissions'
 import { useRealtimeComments } from './useRealtimeComments'
 
 interface UseVideoCommentsResult {
@@ -60,6 +61,132 @@ export function mergeUpdate(prev: Comment[], updated: Comment): Comment[] {
  */
 export function mergeInsert(prev: Comment[], comment: Comment): Comment[] {
   return prev.some((c) => c.id === comment.id) ? mergeUpdate(prev, comment) : [...prev, comment]
+}
+
+/**
+ * Fold a fresh server list (the comments GET) into state. State is never replaced
+ * wholesale: a Realtime event, a POST response or a local mutation can land while the
+ * GET is in flight, and its snapshot may predate them. `touchedSince(id)` says whether
+ * the row arrived or changed outside a GET after this GET started.
+ * - a row in both: if touched since, keep our copy (only filling author fields it lacks
+ *   from the server copy); otherwise merge the server copy like an update (a delete
+ *   never reverses).
+ * - a row only in state: kept if it is an optimistic temp row, already deleted, or
+ *   touched since; otherwise the GET omitted it because it was soft-deleted while we
+ *   weren't listening, so mark it deleted.
+ * - rows of another version are dropped.
+ */
+export function mergeServerList(
+  prev: Comment[],
+  server: Comment[],
+  opts: { touchedSince: (id: string) => boolean; versionId: string }
+): Comment[] {
+  const { touchedSince, versionId } = opts
+  const mine = prev.filter((c) => c.videoVersionId === versionId)
+  const prevById = new Map(mine.map((c) => [c.id, c]))
+  const serverIds = new Set(server.map((c) => c.id))
+
+  const merged = server
+    .filter((s) => s.videoVersionId === versionId)
+    .map((s) => {
+      const p = prevById.get(s.id)
+      if (!p) return s
+      if (!touchedSince(s.id)) return mergeUpdate([p], s)[0]
+      return {
+        ...p,
+        authorName: p.authorName ?? s.authorName,
+        authorAvatarUrl: p.authorAvatarUrl ?? s.authorAvatarUrl,
+      }
+    })
+  const now = new Date().toISOString()
+  const extras = mine
+    .filter((c) => !serverIds.has(c.id))
+    .map((c) =>
+      c.id.startsWith(TEMP_COMMENT_ID_PREFIX) || c.deletedAt !== null || touchedSince(c.id)
+        ? c
+        : { ...c, deletedAt: now }
+    )
+  return [...merged, ...extras]
+}
+
+/** userId -> author fields, learned only from comment data the client already received. */
+export type AuthorMap = Map<string, { authorName: string | null; authorAvatarUrl: string | null }>
+
+/** Map each user to the author fields of any comment that carries them. */
+export function authorsOf(comments: Comment[]): AuthorMap {
+  const map: AuthorMap = new Map()
+  for (const c of comments) {
+    if (c.authorName !== null || c.authorAvatarUrl !== null) {
+      map.set(c.userId, { authorName: c.authorName, authorAvatarUrl: c.authorAvatarUrl })
+    }
+  }
+  return map
+}
+
+/**
+ * Fill in missing author fields from the map. A Realtime INSERT from another user
+ * is the raw row (no `users` embed), so its author is looked up by userId. Fields
+ * a comment already has are kept; comments with no map entry come back unchanged.
+ */
+export function fillAuthors(comments: Comment[], map: AuthorMap): Comment[] {
+  return comments.map((c) => {
+    const a = map.get(c.userId)
+    if (!a || (c.authorName !== null && c.authorAvatarUrl !== null)) return c
+    return {
+      ...c,
+      authorName: c.authorName ?? a.authorName,
+      authorAvatarUrl: c.authorAvatarUrl ?? a.authorAvatarUrl,
+    }
+  })
+}
+
+/**
+ * Re-reads the comment list (through the existing comments API) to learn the author of
+ * a Realtime INSERT whose user is not known yet.
+ * - At most one fetch in flight plus one queued: a user arriving mid-flight triggers a
+ *   single follow-up fetch, so a response that predates them can't leave them "Unknown".
+ * - Each userId is tried once: an author the API never returns can't cause a refetch storm.
+ * - `dispose()` aborts the in-flight fetch and drops its response (version change/unmount).
+ * A failed fetch leaves state untouched.
+ */
+export function createAuthorRefetcher(opts: {
+  fetchList: (signal: AbortSignal) => Promise<Comment[] | null>
+  onAuthors: (comments: Comment[]) => void
+}): { request: (userId: string) => void; dispose: () => void } {
+  const attempted = new Set<string>()
+  let current: AbortController | null = null
+  let queued = false
+
+  async function run(): Promise<void> {
+    const ctl = new AbortController()
+    current = ctl
+    try {
+      const list = await opts.fetchList(ctl.signal)
+      if (!ctl.signal.aborted && list) opts.onAuthors(list)
+    } catch {
+      // Leave the fallback name; the next load fixes it.
+    }
+    if (current !== ctl) return // disposed while in flight: the new owner has its own state
+    current = null
+    if (queued) {
+      queued = false
+      void run()
+    }
+  }
+
+  return {
+    request(userId) {
+      if (attempted.has(userId)) return
+      attempted.add(userId)
+      if (current) queued = true
+      else void run()
+    },
+    dispose() {
+      current?.abort()
+      current = null
+      queued = false
+    },
+  }
 }
 
 /** Set specific fields on one comment, leaving every other field (and comment) as is. */
@@ -265,6 +392,21 @@ export function useVideoComments(
   const [comments, setComments] = useState<Comment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  // Latest list, read by the stable handlers below (and by the actions further down).
+  const commentsRef = useRef(comments)
+  commentsRef.current = comments
+  const refetcherRef = useRef<ReturnType<typeof createAuthorRefetcher> | null>(null)
+  const resyncRef = useRef<(() => void) | null>(null)
+  // Client-side sequence: the seq at which each row last arrived/changed OUTSIDE a GET
+  // (Realtime, POST response, optimistic row, local mutation). A GET only trusts its
+  // snapshot for rows not touched since it started. Reset per version.
+  const seqRef = useRef(0)
+  const touchedRef = useRef(new Map<string, number>())
+  const versionIdRef = useRef(versionId)
+  versionIdRef.current = versionId
+  const touch = useCallback((id: string) => {
+    touchedRef.current.set(id, ++seqRef.current)
+  }, [])
 
   useEffect(() => {
     if (!versionId) {
@@ -277,43 +419,110 @@ export function useVideoComments(
     let cancelled = false
     setLoading(true)
     setError(null)
+    // State holds one version's comments: drop the previous version's before loading.
+    setComments([])
+    seqRef.current = 0
+    touchedRef.current = new Map()
+    const touched = touchedRef.current
 
-    fetch(
-      `/api/videos/${encodeURIComponent(videoId)}/versions/${encodeURIComponent(versionId)}/comments`
-    )
-      .then(async (res) => {
-        if (!res.ok) throw new Error(await errorMessage(res, 'Failed to load comments'))
-        return res.json() as Promise<{ comments: Comment[] }>
-      })
-      .then(({ comments: data }) => {
-        if (!cancelled) {
-          setComments(data)
+    const url = `/api/videos/${encodeURIComponent(videoId)}/versions/${encodeURIComponent(versionId)}/comments`
+    const refetcher = createAuthorRefetcher({
+      fetchList: async (signal) => {
+        const res = await fetch(url, { signal })
+        return res.ok ? ((await res.json()) as { comments: Comment[] }).comments : null
+      },
+      onAuthors: (list) => setComments((prev) => fillAuthors(prev, authorsOf(list))),
+    })
+    refetcherRef.current = refetcher
+
+    // One GET-and-merge for the initial load and every resync. Any success clears
+    // loading/error; only the initial load reports a failure (a failed resync is silent
+    // and leaves state as is). A newer resync supersedes an in-flight resync.
+    let loaded = false
+    let resyncCtl: AbortController | null = null
+    const initialCtl = new AbortController()
+    const load = (initial: boolean) => {
+      const ctl = initial ? initialCtl : new AbortController()
+      if (!initial) {
+        resyncCtl?.abort()
+        resyncCtl = ctl
+      }
+      const startSeq = seqRef.current
+      fetch(url, { signal: ctl.signal })
+        .then(async (res) => {
+          if (!res.ok) throw new Error(await errorMessage(res, 'Failed to load comments'))
+          return res.json() as Promise<{ comments: Comment[] }>
+        })
+        .then(({ comments: data }) => {
+          if (cancelled || ctl.signal.aborted) return
+          loaded = true
+          setComments((prev) =>
+            mergeServerList(prev, data, {
+              touchedSince: (id) => (touched.get(id) ?? 0) > startSeq,
+              versionId,
+            })
+          )
+          setError(null)
           setLoading(false)
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
+        })
+        .catch((err: unknown) => {
+          if (cancelled || ctl.signal.aborted || !initial || loaded) return
           setError(err instanceof Error ? err.message : 'Failed to load comments')
           setLoading(false)
-        }
-      })
+        })
+    }
+    load(true)
+    resyncRef.current = () => load(false)
 
     return () => {
       cancelled = true
+      initialCtl.abort()
+      resyncCtl?.abort()
+      resyncRef.current = null
+      refetcher.dispose()
+      if (refetcherRef.current === refetcher) refetcherRef.current = null
     }
   }, [videoId, versionId])
 
-  const handleInsert = useCallback((comment: Comment) => {
-    setComments((prev) => mergeInsert(prev, comment))
-  }, [])
+  // A Realtime INSERT is the raw row, so its author comes from comments already in the
+  // list; for a user not seen yet the refetcher reads the list through the comments API.
+  const handleInsert = useCallback(
+    (comment: Comment) => {
+      if (comment.videoVersionId !== versionIdRef.current) return
+      touch(comment.id)
+      const [filled] = fillAuthors([comment], authorsOf(commentsRef.current))
+      const known = commentsRef.current.some((c) => c.id === comment.id)
+      setComments((prev) => mergeInsert(prev, filled))
+      if (filled.authorName === null && !known) refetcherRef.current?.request(comment.userId)
+    },
+    [touch]
+  )
 
-  const handleUpdate = useCallback((updated: Comment) => {
-    setComments((prev) => mergeUpdate(prev, updated))
-  }, [])
+  const handleUpdate = useCallback(
+    (updated: Comment) => {
+      touch(updated.id)
+      setComments((prev) => mergeUpdate(prev, updated))
+    },
+    [touch]
+  )
 
-  const handleDelete = useCallback((commentId: string) => {
-    setComments((prev) => markDeleted(prev, commentId))
-  }, [])
+  const handleDelete = useCallback(
+    (commentId: string) => {
+      touch(commentId)
+      setComments((prev) => markDeleted(prev, commentId))
+    },
+    [touch]
+  )
+
+  // Local mutations count as touches too, so a GET that started before them can't undo them.
+  const applyTouching = useCallback(
+    (commentId: string): Apply =>
+      (update) => {
+        touch(commentId)
+        setComments(update)
+      },
+    [touch]
+  )
 
   const handleOptimisticRollback = useCallback((tempId: string) => {
     setComments((prev) => prev.filter((c) => c.id !== tempId))
@@ -321,9 +530,6 @@ export function useVideoComments(
 
   // The actions read the current comment (to roll back to) from a ref, so they stay
   // stable across renders and don't re-subscribe anything.
-  const commentsRef = useRef(comments)
-  commentsRef.current = comments
-
   const mutate = useCallback(
     <K extends keyof Comment>(
       commentId: string,
@@ -334,7 +540,7 @@ export function useVideoComments(
       const previous = commentsRef.current.find((c) => c.id === commentId)
       if (!previous) return Promise.reject(new Error('Comment not found'))
       return runCommentMutation({
-        apply: setComments,
+        apply: applyTouching(commentId),
         commentId,
         previous,
         owned,
@@ -342,7 +548,7 @@ export function useVideoComments(
         request,
       })
     },
-    []
+    [applyTouching]
   )
 
   const resolveComment = useCallback(
@@ -365,11 +571,11 @@ export function useVideoComments(
   const deleteComment = useCallback(
     (commentId: string) =>
       runCommentDelete({
-        apply: setComments,
+        apply: applyTouching(commentId),
         commentId,
         request: () => requestDeleteComment(commentId),
       }),
-    []
+    [applyTouching]
   )
 
   useRealtimeComments({
@@ -377,6 +583,7 @@ export function useVideoComments(
     onInsert: handleInsert,
     onUpdate: handleUpdate,
     onDelete: handleDelete,
+    onResync: () => resyncRef.current?.(),
   })
 
   return {

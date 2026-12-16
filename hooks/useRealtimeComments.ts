@@ -1,16 +1,19 @@
 // hooks/useRealtimeComments.ts
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js'
 import { rowToComment, type Comment } from '@/lib/comments'
 import { createClient } from '@/lib/auth'
+import { createResync, uniqueChannelName } from '@/lib/realtime-resync'
 
 interface UseRealtimeCommentsOptions {
   videoVersionId: string
   onInsert: (comment: Comment) => void
   onUpdate: (comment: Comment) => void
   onDelete: (commentId: string) => void
+  /** Re-read the list: on every SUBSCRIBED (first join and rejoins) and when the tab turns visible. */
+  onResync?: () => void
 }
 
 export function useRealtimeComments({
@@ -18,12 +21,17 @@ export function useRealtimeComments({
   onInsert,
   onUpdate,
   onDelete,
+  onResync,
 }: UseRealtimeCommentsOptions): void {
+  const onResyncRef = useRef(onResync)
+  onResyncRef.current = onResync
+
   useEffect(() => {
     if (!videoVersionId) return
 
     const supabase = createClient()
-    const channelName = `video-version:${videoVersionId}`
+    const channelName = uniqueChannelName(`video-version:${videoVersionId}`)
+    const resync = createResync({ onResync: () => onResyncRef.current?.(), resyncOnFirst: true })
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const handleChange = (payload: RealtimePostgresChangesPayload<Record<string, any>>) => {
@@ -49,9 +57,10 @@ export function useRealtimeComments({
         },
         handleChange
       )
-      .subscribe()
+      .subscribe(resync.onStatus)
 
     return () => {
+      resync.dispose()
       void supabase.removeChannel(channel)
     }
   }, [videoVersionId, onInsert, onUpdate, onDelete])

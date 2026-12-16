@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { createClient } from '@/lib/auth'
+import { createResync, uniqueChannelName } from '@/lib/realtime-resync'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -17,7 +18,12 @@ export interface Notification {
   read_at: string | null
   sent_at: string | null
   created_at: string
-  type: 'new_comment' | 'comment_resolved' | 'status_changed' | 'invitation_accepted'
+  type:
+    | 'new_comment'
+    | 'comment_resolved'
+    | 'status_changed'
+    | 'invitation_accepted'
+    | 'guest_viewed'
 }
 
 export interface UseNotificationsResult {
@@ -112,7 +118,9 @@ export function useNotifications(): UseNotificationsResult {
     if (!userId) return
 
     const supabase = createClient()
-    const channelName = `notifications:${userId}`
+    const channelName = uniqueChannelName(`notifications:${userId}`)
+    // Refetch on every SUBSCRIBED (first join + rejoins) and when the tab turns visible.
+    const resync = createResync({ onResync: () => void fetchNotifications(), resyncOnFirst: true })
     const channel = supabase
       .channel(channelName)
       .on(
@@ -128,9 +136,10 @@ export function useNotifications(): UseNotificationsResult {
           void fetchNotifications()
         }
       )
-      .subscribe()
+      .subscribe(resync.onStatus)
 
     return () => {
+      resync.dispose()
       void supabase.removeChannel(channel)
     }
   }, [userId, fetchNotifications])

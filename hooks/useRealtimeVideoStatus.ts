@@ -3,6 +3,7 @@
 
 import { useEffect } from 'react'
 import { createClient } from '@/lib/auth'
+import { createResync, uniqueChannelName } from '@/lib/realtime-resync'
 
 interface UseRealtimeVideoStatusOptions {
   agencyId: string
@@ -25,7 +26,10 @@ export function useRealtimeVideoStatus({
     if (!agencyId) return
 
     const supabase = createClient()
-    const channelName = `videos:${agencyId}`
+    const channelName = uniqueChannelName(`videos:${agencyId}`)
+    // The page just loaded its data, so the first SUBSCRIBED needs no refresh; a
+    // rejoin or the tab turning visible might have missed events, so those do.
+    const resync = createResync({ onResync: onChange, resyncOnFirst: false })
 
     const channel = supabase
       .channel(channelName)
@@ -41,9 +45,10 @@ export function useRealtimeVideoStatus({
           onChange()
         }
       )
-      .subscribe()
+      .subscribe(resync.onStatus)
 
     return () => {
+      resync.dispose()
       void supabase.removeChannel(channel)
     }
   }, [agencyId, onChange])

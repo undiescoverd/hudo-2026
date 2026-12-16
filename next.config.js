@@ -16,7 +16,8 @@ const CSP_DIRECTIVES = [
   // so a future tightening of script-src can't silently kill the PWA.
   "worker-src 'self'",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.sentry.io https://*.i.posthog.com https://*.posthog.com https://*.r2.cloudflarestorage.com",
-  "img-src 'self' data: blob:",
+  // R2: /api/videos/:id/thumbnail 302-redirects to a signed R2 URL.
+  "img-src 'self' data: blob: https://*.r2.cloudflarestorage.com",
   "media-src 'self' blob: https://*.r2.cloudflarestorage.com",
   "frame-src 'self'",
   "font-src 'self'",
@@ -28,6 +29,10 @@ const CSP_DIRECTIVES = [
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // The pre-push hook builds into .next-prepush (NEXT_DIST_DIR) so it can never overwrite the
+  // .next of a running dev server (that made every /_next/static/* 404 and nothing hydrated).
+  // Unset (dev, Vercel, CI) stays .next.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   async headers() {
     return [
       {

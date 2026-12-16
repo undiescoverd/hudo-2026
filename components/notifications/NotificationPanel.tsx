@@ -29,9 +29,26 @@ function notificationLabel(type: Notification['type']): string {
       return 'Status changed'
     case 'invitation_accepted':
       return 'Invitation accepted'
+    case 'guest_viewed':
+      return 'Guest watched'
     default:
       return 'Notification'
   }
+}
+
+/**
+ * The headline shown for a row. guest_viewed and status_changed carry their own display line
+ * in payload.message (e.g. "Changes requested on <title>"); an agent's upload notice has no
+ * payload and falls back to the generic label.
+ */
+export function notificationTitle(n: Pick<Notification, 'type' | 'payload'>): string {
+  if (
+    (n.type === 'guest_viewed' || n.type === 'status_changed') &&
+    typeof n.payload?.message === 'string'
+  ) {
+    return n.payload.message
+  }
+  return notificationLabel(n.type)
 }
 
 // ---------------------------------------------------------------------------
@@ -169,12 +186,18 @@ export function NotificationPanel({
                     />
                   )}
                   <div className={!n.read_at ? '' : 'ml-4'}>
-                    <p className="text-sm font-medium text-gray-900">{notificationLabel(n.type)}</p>
-                    {n.payload && typeof n.payload === 'object' && 'message' in n.payload && (
-                      <p className="mt-0.5 text-xs text-gray-600 line-clamp-2">
-                        {String(n.payload.message)}
-                      </p>
-                    )}
+                    <p className="text-sm font-medium text-gray-900 break-words line-clamp-2">
+                      {notificationTitle(n)}
+                    </p>
+                    {n.type !== 'guest_viewed' &&
+                      n.type !== 'status_changed' &&
+                      n.payload &&
+                      typeof n.payload === 'object' &&
+                      'message' in n.payload && (
+                        <p className="mt-0.5 text-xs text-gray-600 line-clamp-2">
+                          {String(n.payload.message)}
+                        </p>
+                      )}
                     <p className="mt-0.5 text-xs text-gray-400">
                       {formatRelativeTime(n.created_at)}
                     </p>

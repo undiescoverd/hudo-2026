@@ -32,8 +32,6 @@ describe('UploadPage — new version mode', () => {
       /\.from\('videos'\)\s*\.select\('title, agency_id'\)\s*\.eq\('id', targetVideoId\)/
     )
     assert.match(source, /resolvedAgencyId = video\.agency_id/)
-    assert.match(source, /Upload new version/)
-    assert.match(source, /of “\{targetTitle\}”/)
   })
 
   it('stops with a setup error (not ready) when the target video lookup misses', () => {
@@ -41,9 +39,13 @@ describe('UploadPage — new version mode', () => {
     assert.match(source, /if \(videoError\) throw new Error\('Failed to load video'\)/)
   })
 
-  it('hides the talent picker and never sends talentId in version mode', () => {
-    assert.match(source, /const needsTalent = !targetVideoId && isAgentClassRole\(role\)/)
-    assert.match(source, /talentId: needsTalent \? talentId : undefined/)
+  it('has no talent picker, roster or talentId (agents never upload, S5-NAV-006)', () => {
+    assert.doesNotMatch(source, /talent-roster|fetchTalentRoster|isAgentClassRole/)
+    assert.doesNotMatch(source, /upload-talent|Invite a talent|talentId|needsTalent/)
+  })
+
+  it("resolves the agency from the caller's talent membership, not whichever row is first", () => {
+    assert.match(source, /\.eq\('role', 'talent'\)/)
   })
 
   it('seeds and resets the draft video id to the target so no new video is created', () => {
@@ -51,17 +53,29 @@ describe('UploadPage — new version mode', () => {
     assert.doesNotMatch(source, /draftVideoIdRef\.current = undefined/)
     // two reset handlers + the effect that follows URL changes
     assert.equal([...source.matchAll(/draftVideoIdRef\.current = targetVideoId/g)].length, 3)
-    assert.match(
-      source,
-      /useEffect\(\(\) => \{\s*draftVideoIdRef\.current = targetVideoId\s*\}, \[targetVideoId\]\)/
-    )
+    assert.match(source, /useEffect\(\(\) => \{\s*resetFlow\(\)[\s\S]*?\}, \[resetFlow\]\)/)
   })
 
-  it('redirects to /videos/<id> on success and skips MetadataForm in version mode', () => {
-    assert.match(
-      source,
-      /if \(targetVideoId\) \{\s*router\.push\(`\/videos\/\$\{targetVideoId\}`\)\s*return\s*\}/
+  it('shows the Sent screen (no redirect) when a version upload finishes; copy is tested in UploadPageParts', () => {
+    assert.match(source, /setSentVideoId\(targetVideoId\)/)
+    assert.match(source, /if \(sentVideoId\) \{[\s\S]*?<UploadSent/)
+    assert.doesNotMatch(source, /useRouter|router\.push/)
+  })
+
+  it('resetFlow clears the Sent screen, file, upload state and draft id; Sent offers it', () => {
+    const m = source.match(
+      /const resetFlow = useCallback\(\(\) => \{([\s\S]*?)\}, \[targetVideoId\]\)/
     )
+    assert.ok(m, 'resetFlow must depend on targetVideoId')
+    for (const call of [
+      'setSentVideoId(null)',
+      'setFile(null)',
+      'setUploadedVideoId(null)',
+      'draftVideoIdRef.current = targetVideoId',
+    ]) {
+      assert.ok(m![1].includes(call), `resetFlow must ${call}`)
+    }
+    assert.match(source, /<UploadSent[\s\S]*?onUploadAnother=\{resetFlow\}/)
   })
 
   it('keeps the Retry path using the same runUpload', () => {
@@ -71,9 +85,7 @@ describe('UploadPage — new version mode', () => {
 
   it('warns before closing the tab while uploading', () => {
     assert.match(source, /if \(!uploading\) return/)
-    assert.match(source, /addEventListener\('beforeunload', handler\)/)
-    assert.match(source, /e\.preventDefault\(\)/)
-    assert.match(source, /e\.returnValue = ''/)
-    assert.match(source, /removeEventListener\('beforeunload', handler\)/)
+    // Guard behaviour is tested in lib/upload-client.retry.test.ts (attachBeforeUnloadGuard).
+    assert.match(source, /return attachBeforeUnloadGuard\(window\)/)
   })
 })
