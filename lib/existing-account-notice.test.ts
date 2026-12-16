@@ -4,6 +4,7 @@ import {
   EXISTING_ACCOUNT_NOTICE_LIMIT,
   EXISTING_ACCOUNT_NOTICE_WINDOW,
   NEUTRAL_RESPONSE_FLOOR_MS,
+  NEUTRAL_RESPONSE_JITTER_MS,
   noticeLimitKey,
   padToFloor,
   sendExistingAccountNotice,
@@ -166,7 +167,8 @@ describe('padToFloor', () => {
       () => 1400,
       async (ms) => {
         slept.push(ms)
-      }
+      },
+      () => 0
     )
     assert.deepEqual(slept, [1100])
   })
@@ -179,9 +181,41 @@ describe('padToFloor', () => {
       () => 5000,
       async (ms) => {
         slept.push(ms)
-      }
+      },
+      () => 0.99
     )
     assert.deepEqual(slept, [])
+  })
+
+  it('adds jitter on top of the floor, within the jitter bound', async () => {
+    const slept: number[] = []
+    const sleep = async (ms: number) => {
+      slept.push(ms)
+    }
+    await padToFloor(
+      1000,
+      1500,
+      () => 1000,
+      sleep,
+      () => 0
+    )
+    await padToFloor(
+      1000,
+      1500,
+      () => 1000,
+      sleep,
+      () => 0.5
+    )
+    await padToFloor(
+      1000,
+      1500,
+      () => 1000,
+      sleep,
+      () => 0.999999
+    )
+    assert.equal(slept[0], 1500)
+    assert.equal(slept[1], 1500 + Math.floor(0.5 * NEUTRAL_RESPONSE_JITTER_MS))
+    assert.ok(slept[2] >= 1500 && slept[2] < 1500 + NEUTRAL_RESPONSE_JITTER_MS)
   })
 
   it('defaults to the neutral-response floor', () => {

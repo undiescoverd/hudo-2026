@@ -12,6 +12,12 @@ export const EXISTING_ACCOUNT_SEND_TIMEOUT_MS = 4000
  * floor the response time would reveal that the address is registered.
  */
 export const NEUTRAL_RESPONSE_FLOOR_MS = 1500
+/**
+ * Random extra delay added on top of the floor so a probe the per-address cap short-circuits
+ * (no send) is not a tight spike at exactly the floor. Timing stays a best-effort mitigation,
+ * not a guarantee: a real sign-up's duration is variable and unbounded above.
+ */
+export const NEUTRAL_RESPONSE_JITTER_MS = 800
 
 export interface ExistingAccountNoticeDeps {
   send: (params: { to: string; subject: string; html: string; text: string }) => Promise<unknown>
@@ -83,15 +89,17 @@ export async function sendExistingAccountNotice(
 }
 
 /**
- * Waits until at least `floorMs` have passed since `startedAt`. `now` and `sleep` are injectable
- * for tests.
+ * Waits until at least `floorMs` (plus up to NEUTRAL_RESPONSE_JITTER_MS of jitter) have passed
+ * since `startedAt`. `now`, `sleep` and `random` are injectable for tests.
  */
 export async function padToFloor(
   startedAt: number,
   floorMs: number = NEUTRAL_RESPONSE_FLOOR_MS,
   now: () => number = Date.now,
-  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  random: () => number = Math.random
 ): Promise<void> {
-  const remaining = startedAt + floorMs - now()
+  const target = startedAt + floorMs + Math.floor(random() * NEUTRAL_RESPONSE_JITTER_MS)
+  const remaining = target - now()
   if (remaining > 0) await sleep(remaining)
 }

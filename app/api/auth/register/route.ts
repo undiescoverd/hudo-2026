@@ -149,7 +149,8 @@ export async function POST(request: NextRequest) {
   // address's owner ourselves (capped, bounded, never throws) and pad the response time so it
   // is not shorter than a real sign-up's.
   if (!data.user || (data.user.identities?.length ?? 0) === 0) {
-    await sendExistingAccountNotice(email.trim(), origin)
+    // No `request` here: the links in this mail must never come from a spoofable Host header.
+    await sendExistingAccountNotice(email.trim(), getSiteOrigin())
     await padToFloor(requestStart)
     return NextResponse.json({ success: true, session: false })
   }
@@ -167,6 +168,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Registration failed. Please try again.' }, { status: 500 })
   }
   if (existingUser) {
+    await padToFloor(requestStart)
     return NextResponse.json({ success: true, session: false })
   }
 

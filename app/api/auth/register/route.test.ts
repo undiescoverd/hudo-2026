@@ -396,6 +396,35 @@ describe('register handler — agency + owner at sign-up', () => {
       assert.ok(elapsed >= NEUTRAL_RESPONSE_FLOOR_MS - 50, `responded in ${elapsed}ms`)
     })
 
+    it('builds the email links from configured origin, never from a spoofed Host', async () => {
+      setup()
+      handlers.signup = EXISTING
+      const savedSite = process.env.NEXT_PUBLIC_SITE_URL
+      const savedVercel = process.env.VERCEL_URL
+      delete process.env.NEXT_PUBLIC_SITE_URL
+      delete process.env.VERCEL_URL
+      try {
+        const spoofed = new Request('http://evil.example/api/auth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', host: 'evil.example' },
+          body: JSON.stringify({
+            fullName: 'Jane Owner',
+            agencyName: 'Stellar Talent',
+            email: 'jane@stellar.test',
+            password: `Aa1!${randomBytes(12).toString('hex')}`,
+          }),
+        }) as unknown as NextRequest
+        await POST(spoofed)
+      } finally {
+        if (savedSite !== undefined) process.env.NEXT_PUBLIC_SITE_URL = savedSite
+        if (savedVercel !== undefined) process.env.VERCEL_URL = savedVercel
+      }
+      assert.equal(resendCalls.length, 1)
+      const html = String(resendCalls[0].body.html)
+      assert.doesNotMatch(html, /evil\.example/)
+      assert.match(html, /http:\/\/localhost:3000\/auth\/signin/)
+    })
+
     it('a new sign-up sends no notice of ours (Supabase sends its own confirmation)', async () => {
       setup()
       await POST(req())
@@ -407,6 +436,16 @@ describe('register handler — agency + owner at sign-up', () => {
       handlers.users = () => ({ status: 200, body: [{ id: USER_ID }] })
       await POST(req())
       assert.equal(resendCalls.length, 0)
+    })
+
+    it('an unconfirmed repeat sign-up is also padded to the floor', async () => {
+      setup()
+      handlers.users = () => ({ status: 200, body: [{ id: USER_ID }] })
+      const started = Date.now()
+      const res = await POST(req())
+      const elapsed = Date.now() - started
+      assert.deepEqual(await res.json(), { success: true, session: false })
+      assert.ok(elapsed >= NEUTRAL_RESPONSE_FLOOR_MS - 50, `responded in ${elapsed}ms`)
     })
   })
 
