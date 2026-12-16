@@ -1,5 +1,4 @@
-import type { Page } from '@playwright/test';
-import { expect } from '@playwright/test'
+import { expect, Page } from '@playwright/test'
 
 // Page Object for /dashboard, /settings/team and /settings/billing.
 //
