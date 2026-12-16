@@ -422,13 +422,28 @@ describe('register handler — agency + owner at sign-up', () => {
       assert.equal(resendCalls.length, 0)
     })
 
-    it('still answers the same when the email provider fails', async () => {
+    it('still answers the same when the email provider fails, and logs no address', async () => {
       setup()
       handlers.signup = EXISTING
       resendStatus = 500
-      const res = await POST(req())
+      const logged: string[] = []
+      const saved = { error: console.error, warn: console.warn, log: console.log }
+      console.error = (...a: unknown[]) => void logged.push(a.join(' '))
+      console.warn = (...a: unknown[]) => void logged.push(a.join(' '))
+      console.log = (...a: unknown[]) => void logged.push(a.join(' '))
+      let res: Response
+      try {
+        res = await POST(req({ email: 'private.person@stellar.test' }))
+      } finally {
+        Object.assign(console, saved)
+      }
       assert.equal(res.status, 200)
       assert.deepEqual(await res.json(), { success: true, session: false })
+      assert.ok(
+        logged.some((line) => line.includes('existing-account notice not sent')),
+        'the failure should be logged without the address'
+      )
+      assert.doesNotMatch(logged.join('\n'), /private\.person|stellar\.test/i)
     })
 
     it('does not respond faster than the neutral-response floor', async () => {

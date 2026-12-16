@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, it } from 'node:test'
 import {
   EXISTING_ACCOUNT_NOTICE_LIMIT,
@@ -68,6 +69,14 @@ describe('noticeLimitKey', () => {
     const key = noticeLimitKey('Jane@Stellar.Test')
     assert.match(key, /^auth:register:existing-notice:[0-9a-f]{64}$/)
     assert.doesNotMatch(key, /jane|stellar/i)
+  })
+
+  it('is the SHA-256 of the lowercased, trimmed address (computed independently here)', () => {
+    const expected =
+      'auth:register:existing-notice:' +
+      createHash('sha256').update('jane@stellar.test').digest('hex')
+    assert.equal(noticeLimitKey('Jane@Stellar.Test'), expected)
+    assert.equal(noticeLimitKey('  JANE@STELLAR.TEST  '), expected)
   })
 
   it('uses the exported prefix (which the route test stub matches on)', () => {
