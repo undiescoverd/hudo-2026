@@ -1137,3 +1137,18 @@ See CLAUDE.md → "SESSIONNOTES.md log".
   - Review also found an abort landing during a response-body read surfaced as a DOMException instead of `UploadCancelledError`, and an unguarded `onVideoId` could write a cancelled draft id into a newer run. Both fixed.
   - Known trade-offs: the empty-draft filter runs after `.range()`, so a page can return fewer rows than the limit; a new version can show the old frame for up to ~10 min via the cached 302; the thumbnail POST limit is 20 per hour per user.
 - **Gotcha (if any):** `scripts/db-push.sh` reads the gitignored `.env.*` files, so run it from the main checkout, not a fresh worktree. A `sed -i -e` without a backup suffix fails on macOS and, inside an `&&` chain with `;`, lets `git add` and `rebase --continue` commit conflict markers: use python for conflict resolution and grep for markers before `git add`.
+
+## 2026-12-16 — S4-AUTH-001: email the owner of an already-registered address (#200)
+
+- **Task:** S4-AUTH-001 (GitHub #200). Built on the designated branch restarted from `origin/main`; the task row itself still lives on #202, so `tasks/sprint-4.md` is untouched here.
+- **Models:** planner=sonnet (main session), reviewer=hudo-security-reviewer
+- **Outcome:** done, PR open. Not live-checked: needs one existing and one new address on a Preview, confirmed in Resend → Emails.
+- **Notes:**
+  - **Behaviour:** `/api/auth/register` already answered an existing, confirmed address like a fresh sign-up. It now also emails that address (sign-in and reset links). The response itself is unchanged. Only the empty-`identities` branch sends; an unconfirmed repeat gets Supabase's own re-sent confirmation, so no extra mail.
+  - **Links:** both are bare paths on the configured origin (`/auth/signin`, `/auth/forgot-password`), with no token or per-user secret in the query string; a test pins that.
+  - **Controls:** one notice per address per hour (Redis key is a SHA-256 of the lowercased address), the send is awaited with a 4 s bound and never throws or logs the address, and the template takes only two trusted URLs (never `fullName`/`agencyName`, which come from the registrant, not the address's owner).
+  - **Security review fixes:** the links use `getSiteOrigin()` without the request, so a spoofed Host header can never reach the email; the unconfirmed-repeat return is padded too; the floor has up to 800 ms of jitter.
+  - **Known limits (reviewer findings, accepted):** timing is reduced, not closed, because a real sign-up's duration is variable and unbounded above. A failed send still uses up that address's hourly cap (fails closed). The 1.5 s floor is an estimate; tune it from a Preview timing sample.
+  - **Not covered:** with email confirmation OFF (local dev), Supabase returns a "user already registered" error for an existing address and the route answers 400, which differs from a fresh sign-up. Production has confirmation on.
+  - **Gotcha: tests for `app/api/**` that stub at the fetch layer** can add the provider's origin (`https://api.resend.com`) to the same stub and make a single Redis key look exhausted by matching the key text, so one limiter can be tripped without the register limiter.
+- **Gotcha (if any):** a fresh cloud container's clone is **shallow**, so `git merge origin/main` on an older branch fails with "refusing to merge unrelated histories". Run `git fetch --unshallow` first.

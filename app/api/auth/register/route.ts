@@ -5,6 +5,7 @@ import { checkAuthRateLimit, getClientIp, AUTH_RATE_WINDOW } from '@/lib/rate-li
 import { getSiteOrigin } from '@/lib/site-url'
 import { rateLimitFailClosedResponse } from '@/lib/api-helpers'
 import { createAdminClient } from '@/lib/supabase-admin'
+import { padToFloor, sendExistingAccountNotice } from '@/lib/existing-account-notice'
 
 /**
  * POST /api/auth/register
@@ -138,14 +139,22 @@ export async function POST(request: NextRequest) {
   })
 
   if (error) {
+    // Note: with email confirmation OFF (local dev only), Supabase reports an existing address
+    // here as "user already registered", so that case answers 400 and differs from a fresh
+    // sign-up. Production has confirmation on, where it arrives as the empty-identities case below.
     console.error('[register] auth.signUp failed:', error.message)
     return NextResponse.json({ error: 'Registration failed. Please try again.' }, { status: 400 })
   }
 
   // Already-registered email (confirmation on): Supabase returns an obfuscated user with an
   // empty identities array and no error. Do NOT touch that account; answer exactly like a
-  // fresh sign-up so account existence is not leaked.
+  // fresh sign-up so account existence is not leaked. Supabase sends nothing here, so tell the
+  // address's owner ourselves (capped, bounded, never throws) and pad the response time so it
+  // is not shorter than a real sign-up's.
   if (!data.user || (data.user.identities?.length ?? 0) === 0) {
+    // No `request` here: the links in this mail must never come from a spoofable Host header.
+    await sendExistingAccountNotice(email.trim(), getSiteOrigin())
+    await padToFloor(requestStart)
     return NextResponse.json({ success: true, session: false })
   }
 
@@ -162,6 +171,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Registration failed. Please try again.' }, { status: 500 })
   }
   if (existingUser) {
+    await padToFloor(requestStart)
     return NextResponse.json({ success: true, session: false })
   }
 
