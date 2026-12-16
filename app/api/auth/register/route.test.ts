@@ -9,7 +9,10 @@
 
 import { validatePassword } from '../../../../lib/auth-validation'
 import { AUTH_RATE_LIMIT, AUTH_RATE_WINDOW } from '../../../../lib/rate-limit'
-import { NEUTRAL_RESPONSE_FLOOR_MS } from '../../../../lib/existing-account-notice'
+import {
+  NEUTRAL_RESPONSE_FLOOR_MS,
+  NOTICE_LIMIT_KEY_PREFIX,
+} from '../../../../lib/existing-account-notice'
 import assert from 'node:assert/strict'
 import { afterEach, before, describe, it } from 'node:test'
 import { randomBytes } from 'node:crypto'
@@ -122,7 +125,7 @@ function installFetch() {
     if (url.origin === REDIS) {
       // INCR returns 1 (allowed) or 99 (over the limit). The per-address notice cap can be
       // exhausted on its own without tripping the register limiter.
-      const isNoticeKey = JSON.stringify(body).includes('existing-notice')
+      const isNoticeKey = JSON.stringify(body).includes(NOTICE_LIMIT_KEY_PREFIX)
       const over = isNoticeKey ? noticeLimited : rateLimited
       const n = Array.isArray(body) ? body.length : 1
       const items = Array.from({ length: n }, () => ({ result: over ? 99 : 1 }))

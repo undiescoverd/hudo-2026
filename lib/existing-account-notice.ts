@@ -35,10 +35,13 @@ async function defaultDeps(): Promise<ExistingAccountNoticeDeps> {
   return { send: sendEmail, limit: rateLimit, timeoutMs: EXISTING_ACCOUNT_SEND_TIMEOUT_MS }
 }
 
+/** Prefix of the per-address cap's Redis key. Exported so tests match it instead of a literal. */
+export const NOTICE_LIMIT_KEY_PREFIX = 'auth:register:existing-notice:'
+
 /** Redis key for the per-address cap. The address itself is hashed so it is never stored. */
 export function noticeLimitKey(email: string): string {
   const digest = createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
-  return `auth:register:existing-notice:${digest}`
+  return `${NOTICE_LIMIT_KEY_PREFIX}${digest}`
 }
 
 /**

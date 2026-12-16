@@ -5,6 +5,7 @@ import {
   EXISTING_ACCOUNT_NOTICE_WINDOW,
   NEUTRAL_RESPONSE_FLOOR_MS,
   NEUTRAL_RESPONSE_JITTER_MS,
+  NOTICE_LIMIT_KEY_PREFIX,
   noticeLimitKey,
   padToFloor,
   sendExistingAccountNotice,
@@ -67,6 +68,11 @@ describe('noticeLimitKey', () => {
     const key = noticeLimitKey('Jane@Stellar.Test')
     assert.match(key, /^auth:register:existing-notice:[0-9a-f]{64}$/)
     assert.doesNotMatch(key, /jane|stellar/i)
+  })
+
+  it('uses the exported prefix (which the route test stub matches on)', () => {
+    assert.equal(NOTICE_LIMIT_KEY_PREFIX, 'auth:register:existing-notice:')
+    assert.ok(noticeLimitKey('a@x.test').startsWith(NOTICE_LIMIT_KEY_PREFIX))
   })
 
   it('is case- and whitespace-insensitive', () => {
